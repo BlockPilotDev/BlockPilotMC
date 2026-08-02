@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Keep npm and GitHub Actions dependencies visible through small, reviewable pull requests.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

@@ -1,0 +1,176 @@
+/**
+ * SPDX-License-Identifier: Apache-2.0
+ * BlockPilot Minecraft Panel
+ * 功能說明：檢查公開原始碼包是否混入執行資料、建置產物、二進位檔、舊版發行文件或不應公開的製作痕跡。
+ * 維護原則：只檢查可由版本控制穩定判斷的規則，不讀取或輸出任何私密內容。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const failures = [];
+
+/** 遞迴取得實際檔案；符號連結不跟隨，避免檢查跳出專案根目錄。 */
+function filesUnder(directory) {
+  if (!fs.existsSync(directory)) return [];
+  const output = [];
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const target = path.join(directory, entry.name);
+    if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory()) output.push(...filesUnder(target));
+    if (entry.isFile()) output.push(target);
+  }
+  return output;
+}
+
+/** 這些路徑是執行資料、建置產物或舊版文件，不應存在於公開原始碼提交。 */
+const forbiddenPaths = [
+  '.env',
+  'node.exe',
+  'node_app.exe',
+  'BlockPilot-Start.exe',
+  'apps/api/dist',
+  'apps/web/dist',
+  'apps/web/tsconfig.app.tsbuildinfo',
+  'release',
+  'docs/releases',
+  'CHANGELOG.md',
+  'DEV_LOG.md',
+  'DEVELOPMENT_LOG.md',
+  'INTERNAL_NOTES.md',
+  'REVIEW_NOTES.md',
+  'docs/internal',
+  'docs/review',
+];
+for (const relative of forbiddenPaths) {
+  if (fs.existsSync(path.join(root, relative))) failures.push(`不應提交：${relative}`);
+}
+
+/** 公開倉庫必須提供三語 README、單一整體發行說明與 Windows 原始碼啟動器。 */
+const requiredFiles = [
+  'README.md',
+  'README.zh-TW.md',
+  'README.zh-CN.md',
+  'RELEASE_NOTES.md',
+  'LICENSE',
+  'NOTICE',
+  'THIRD_PARTY_NOTICES.md',
+  'Start-BlockPilot.bat',
+  'Start-BlockPilot-EN.bat',
+  'Start-BlockPilot-TW.bat',
+  'Start-BlockPilot-ZH.bat',
+];
+for (const relative of requiredFiles) {
+  if (!fs.existsSync(path.join(root, relative))) failures.push(`缺少必要公開文件：${relative}`);
+}
+
+/** 語言選擇器必須能正確轉交到英文、繁體中文與簡體中文啟動器。 */
+const windowsSelectorPath = path.join(root, 'Start-BlockPilot.bat');
+if (fs.existsSync(windowsSelectorPath)) {
+  const selector = fs.readFileSync(windowsSelectorPath, 'utf8');
+  if (!/^@echo off\r?\nREM SPDX-License-Identifier: Apache-2.0\r?\nREM BlockPilot Minecraft Panel/m.test(selector)) failures.push('Start-BlockPilot.bat 缺少 Apache-2.0 檔頭說明');
+  if (!/Start-BlockPilot-EN\.bat/i.test(selector)) failures.push('Start-BlockPilot.bat 未連結英文啟動器');
+  if (!/Start-BlockPilot-TW\.bat/i.test(selector)) failures.push('Start-BlockPilot.bat 未連結繁體中文啟動器');
+  if (!/Start-BlockPilot-ZH\.bat/i.test(selector)) failures.push('Start-BlockPilot.bat 未連結簡體中文啟動器');
+}
+
+/** 三個語言啟動器都必須具備 npm 偵測、相依套件安裝與控制台啟動流程。 */
+for (const relative of ['Start-BlockPilot-EN.bat', 'Start-BlockPilot-TW.bat', 'Start-BlockPilot-ZH.bat']) {
+  const target = path.join(root, relative);
+  if (!fs.existsSync(target)) continue;
+  const launcher = fs.readFileSync(target, 'utf8');
+  if (!/^@echo off\r?\nREM SPDX-License-Identifier: Apache-2.0\r?\nREM BlockPilot Minecraft Panel/m.test(launcher)) failures.push(`${relative} 缺少 Apache-2.0 檔頭說明`);
+  if (!/where npm/i.test(launcher)) failures.push(`${relative} 缺少 npm 偵測`);
+  if (!/npm install/i.test(launcher)) failures.push(`${relative} 缺少 npm install`);
+  if (!/npm start/i.test(launcher)) failures.push(`${relative} 缺少控制台啟動命令`);
+}
+
+
+/** 公開授權必須在 LICENSE、NOTICE、套件資訊與三語 README 中保持一致。 */
+const licenseText = fs.readFileSync(path.join(root, 'LICENSE'), 'utf8');
+if (!/Apache License\s+Version 2\.0, January 2004/.test(licenseText)) failures.push('LICENSE 不是完整的 Apache License 2.0');
+const noticeText = fs.readFileSync(path.join(root, 'NOTICE'), 'utf8');
+if (!/BlockPilotMC/.test(noticeText) || !/Copyright 2026 BlockPilotDev/.test(noticeText)) failures.push('NOTICE 缺少 BlockPilotMC 授權聲明');
+const rootPackage = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+if (rootPackage.license !== 'Apache-2.0') failures.push('package.json license 必須是 Apache-2.0');
+for (const relative of ['apps/api/package.json', 'apps/web/package.json']) {
+  const metadata = JSON.parse(fs.readFileSync(path.join(root, relative), 'utf8'));
+  if (metadata.license !== 'Apache-2.0') failures.push(`${relative} license 必須是 Apache-2.0`);
+}
+for (const relative of ['README.md', 'README.zh-TW.md', 'README.zh-CN.md']) {
+  const readme = fs.readFileSync(path.join(root, relative), 'utf8');
+  if (!/Apache(?:%20| )2\.0/.test(readme)) failures.push(`${relative} 缺少 Apache License 2.0 標示`);
+}
+
+/** runtime 與 Server 只能保留 .keep，避免資料庫、世界或金鑰被加入版本控制。 */
+for (const directory of ['runtime', 'Server']) {
+  const files = filesUnder(path.join(root, directory));
+  for (const file of files) {
+    if (path.basename(file) !== '.keep') failures.push(`執行資料不得提交：${path.relative(root, file)}`);
+  }
+}
+
+/** 可註解語言必須有檔頭說明；JSON 由相鄰文件描述，不在此檢查。 */
+const commentRules = [
+  { extensions: new Set(['.ts', '.tsx', '.js', '.mjs', '.css']), valid: (text) => /^\s*\/\*/.test(text) },
+  { extensions: new Set(['.ps1']), valid: (text) => /^\s*#/.test(text) },
+];
+for (const base of ['apps', 'scripts']) {
+  for (const file of filesUnder(path.join(root, base))) {
+    const extension = path.extname(file).toLowerCase();
+    const rule = commentRules.find((item) => item.extensions.has(extension));
+    if (!rule) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    if (!rule.valid(text)) failures.push(`缺少檔頭註解：${path.relative(root, file)}`);
+  }
+}
+
+for (const relative of ['start-linux.sh', 'scripts/install-systemd.sh']) {
+  const target = path.join(root, relative);
+  if (!fs.existsSync(target)) {
+    failures.push(`缺少必要 Shell 檔：${relative}`);
+    continue;
+  }
+  const text = fs.readFileSync(target, 'utf8');
+  if (!/^#!\/usr\/bin\/env bash\n#/.test(text)) failures.push(`Shell 檔缺少 shebang 或檔頭註解：${relative}`);
+}
+
+/**
+ * 公開文件與自有原始碼不得留下外部製作工具或自動生成聲明。
+ * package-lock.json、圖片與二進位檔不納入文字掃描，避免雜湊或第三方 metadata 造成誤判。
+ */
+const scannedRoots = [
+  'README.md', 'README.zh-TW.md', 'README.zh-CN.md', 'RELEASE_NOTES.md',
+  'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'THIRD_PARTY_NOTICES.md',
+  'docs', 'apps', 'scripts', 'packaging', 'app.js', 'start-linux.sh',
+  'Start-BlockPilot.bat', 'Start-BlockPilot-EN.bat', 'Start-BlockPilot-TW.bat', 'Start-BlockPilot-ZH.bat',
+];
+const forbiddenMarkers = [
+  new RegExp(['Chat', 'GPT'].join(''), 'i'),
+  new RegExp(['Open', String.fromCharCode(65, 73)].join(''), 'i'),
+  new RegExp(['Co', 'dex'].join(''), 'i'),
+  new RegExp(`${String.fromCharCode(65, 73)}[- ]generated`, 'i'),
+  new RegExp(`generated by ${String.fromCharCode(65, 73)}`, 'i'),
+];
+for (const relative of scannedRoots) {
+  const target = path.join(root, relative);
+  const files = fs.existsSync(target) && fs.statSync(target).isDirectory() ? filesUnder(target) : fs.existsSync(target) ? [target] : [];
+  for (const file of files) {
+    const extension = path.extname(file).toLowerCase();
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.zip', '.exe', '.dll', '.db', '.sqlite'].includes(extension)) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    for (const marker of forbiddenMarkers) {
+      if (marker.test(text)) failures.push(`公開內容含不應出現的製作標記：${path.relative(root, file)} (${marker.source})`);
+    }
+  }
+}
+
+if (failures.length) {
+  console.error('[source] 公開原始碼整理檢查失敗：');
+  for (const failure of failures) console.error(`- ${failure}`);
+  process.exit(1);
+}
+
+console.log('[source] 公開原始碼整理檢查通過。');

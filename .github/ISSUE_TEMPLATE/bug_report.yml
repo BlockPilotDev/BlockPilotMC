@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+# Structured bug reports make platform and reproduction details easier to verify.
+name: Bug report
+description: Report a reproducible BlockPilot problem.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not include passwords, API keys, JWT values, world files, or private logs.
+  - type: input
+    id: version
+    attributes:
+      label: BlockPilot version
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - Linux
+        - Docker
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Explain what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      placeholder: "1. Open...\n2. Select...\n3. Observe..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or screenshots
+      description: Remove usernames, paths, IPs, tokens, passwords, and private server data.

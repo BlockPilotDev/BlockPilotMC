@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Feature requests should describe the operational problem before proposing an interface.
+name: Feature request
+description: Suggest a BlockPilot improvement.
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Operational problem
+      description: What server-management task is difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the desired workflow, permissions, and expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

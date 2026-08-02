@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1020" />
+    <script>
+      (() => {
+        const theme = localStorage.getItem('blockpilot_theme') === 'light' ? 'light' : 'dark';
+        const savedLocale = localStorage.getItem('blockpilot_locale');
+        const browserLocale = navigator.language.toLowerCase();
+        const locale = savedLocale === 'zh-TW' || savedLocale === 'zh-CN' || savedLocale === 'en'
+          ? savedLocale
+          : browserLocale.startsWith('zh-cn') || browserLocale.startsWith('zh-sg') || browserLocale.includes('hans')
+            ? 'zh-CN'
+            : browserLocale.startsWith('zh') ? 'zh-TW' : 'en';
+        document.documentElement.lang = locale === 'en' ? 'en' : locale;
+        document.documentElement.dataset.locale = locale;
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f4f7fb' : '#080d19');
+      })();
+    </script>
+    <title>BlockPilot Panel</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

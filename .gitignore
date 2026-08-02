@@ -1,0 +1,63 @@
+# Dependencies and generated output
+node_modules/
+apps/*/dist/
+release/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Runtime data and Minecraft instances
+runtime/*
+!runtime/.keep
+Server/*
+!Server/.keep
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.credential
+
+# Packaged runtimes and release archives
+/node.exe
+/BlockPilot-Start.exe
+/node_app.exe
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.exe
+
+# Logs, databases and backups
+*.log
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.bak
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Test and temporary files
+.tmp/
+tmp/
+temp/
+*.tmp
+
+# Windows source launcher dependency fingerprint
+.blockpilot-npm-lock.sha256

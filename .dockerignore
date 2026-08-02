@@ -1,0 +1,17 @@
+# Keep Docker builds small and prevent local secrets or runtime data entering the build context.
+.git
+.github
+node_modules
+apps/*/dist
+release
+runtime
+Server
+.env
+*.log
+*.sqlite*
+*.zip
+*.7z
+*.tar*
+node.exe
+BlockPilot-Start.exe
+node_app.exe
