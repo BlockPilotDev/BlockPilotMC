@@ -91,7 +91,7 @@ export const config = {
   dataDir: path.join(projectRoot, 'runtime'),
   // WEB_ORIGINS 支援多個來源；WEB_ORIGIN 僅保留舊版相容。
   webOrigins: configuredWebOrigins,
-  paperUserAgent: 'BlockPilot/1.0.0 (Minecraft server panel; contact: local administrator)',
-  modrinthUserAgent: 'BlockPilot/1.0.0 (Minecraft server panel; contact: local administrator)',
-  remoteArchiveUserAgent: 'BlockPilot/1.0.0 (Minecraft server panel; contact: local administrator)',
+  paperUserAgent: 'BlockPilot/1.0.1 (Minecraft server panel; contact: local administrator)',
+  modrinthUserAgent: 'BlockPilot/1.0.1 (Minecraft server panel; contact: local administrator)',
+  remoteArchiveUserAgent: 'BlockPilot/1.0.1 (Minecraft server panel; contact: local administrator)',
 };

@@ -4,7 +4,7 @@
   <h1>BlockPilotMC</h1>
   <p><strong>適用於 Windows 與 Linux 的自架式 Minecraft Java 伺服器管理控制板</strong></p>
 
-  [![版本](https://img.shields.io/badge/版本-v1.0.0-2f9e44.svg)](./RELEASE_NOTES.md)
+  [![版本](https://img.shields.io/badge/版本-v1.0.1-2f9e44.svg)](./RELEASE_NOTES.md)
   [![平台](https://img.shields.io/badge/平台-Windows%20%7C%20Linux-1f6feb.svg)](./docs/INSTALLATION.md)
   [![Node.js](https://img.shields.io/badge/Node.js-22--26-43853d.svg)](https://nodejs.org/)
   [![授權](https://img.shields.io/badge/授權-Apache%202.0-c97b28.svg)](./LICENSE)
@@ -113,14 +113,27 @@ Start-BlockPilot.bat      啟動時選擇語言
 
 ### Linux
 
+Ubuntu 與 Debian 可使用一行指令安裝為 systemd 服務：
+
 ```bash
+curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.1/scripts/install-ubuntu.sh | sudo bash
+```
+
+安裝完成後開啟 `http://<主機IP>:8787`。安裝程式會顯示一次初始管理員密碼，並設定開機自動啟動。
+
+若只想在下載或 Git clone 的專案資料夾直接執行：
+
+```bash
+npm ci
 chmod +x start-linux.sh
 ./start-linux.sh
 ```
 
-需要安裝套件或設定 systemd 時，請查看 [安裝說明](docs/INSTALLATION.md)。
+`start-linux.sh` 會在缺少 `.env` 時建立初始設定、視需要安裝 Linux 相依套件、完成建置並啟動面板。防火牆、systemd 與其他發行版說明請查看 [安裝說明](docs/INSTALLATION.md)。
 
 ### 手動啟動原始碼
+
+請先進入含有 `package.json` 的 BlockPilotMC 專案根目錄，再執行：
 
 ```bash
 npm install

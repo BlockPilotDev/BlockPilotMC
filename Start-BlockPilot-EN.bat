@@ -1,13 +1,13 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.0
+REM BlockPilot Minecraft Panel v1.0.1
 REM Purpose: Check npm, install Node.js when needed, install dependencies, build the project, and start the panel.
 REM Maintenance: Keep installation behavior, requirements, and error messages synchronized with the public documentation.
 
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 cd /d "%~dp0"
-title BlockPilot Minecraft Panel v1.0.0 - English
+title BlockPilot Minecraft Panel v1.0.1 - English
 
 call :PrintHeader
 call :EnsureNpm
@@ -95,7 +95,7 @@ exit /b 0
 
 :PrintHeader
 echo ============================================================
-echo   BlockPilot Minecraft Panel v1.0.0
+echo   BlockPilot Minecraft Panel v1.0.1
 echo   Windows Source Startup Console - English
 echo ============================================================
 echo.

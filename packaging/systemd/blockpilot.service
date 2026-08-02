@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# BlockPilot Minecraft Panel v1.0.0
-# 功能說明：讓 BlockPilot 隨 Linux 開機啟動，並在異常退出後自動重新啟動。
+# BlockPilot Minecraft Panel v1.0.1
+# 功能說明：以預先建置的正式檔案啟動 BlockPilotMC，並在異常退出後自動重新啟動。
 [Unit]
 Description=BlockPilot Minecraft Panel
 After=network-online.target
@@ -11,20 +11,21 @@ Type=simple
 User=blockpilot
 Group=blockpilot
 WorkingDirectory=@BLOCKPILOT_ROOT@
-ExecStart=@BLOCKPILOT_ROOT@/start-linux.sh
+ExecStart=@NODE_BIN@ @BLOCKPILOT_ROOT@/app.js
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=45
 LimitNOFILE=65535
 UMask=0077
 Environment=NODE_ENV=production
+Environment=BLOCKPILOT_PREBUILT=1
 
-# 基本系統強化；Minecraft 子程序仍需寫入 Server 與 runtime。
+# 只允許面板修改執行資料、Minecraft 伺服器與既有 .env 設定檔。
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=full
-ReadWritePaths=@BLOCKPILOT_ROOT@/runtime @BLOCKPILOT_ROOT@/Server
+ReadWritePaths=@BLOCKPILOT_ROOT@/runtime @BLOCKPILOT_ROOT@/Server @BLOCKPILOT_ROOT@/.env
 
 [Install]
 WantedBy=multi-user.target

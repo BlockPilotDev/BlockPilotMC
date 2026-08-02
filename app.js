@@ -44,7 +44,7 @@ process.env.NODE_ENV = process.env.NODE_ENV || 'production';
 ensureInitialEnvironment();
 dotenv.config({ path: envPath, override: true });
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const WEB_BUILD_REVISION = VERSION;
 const PORT = Number(process.env.PORT || 8787);
 const COLOR = process.stdout.isTTY && process.env.NO_COLOR !== '1';
@@ -131,9 +131,15 @@ function webBuildIsCurrent() {
 
 function buildWebIfNeeded() {
   const forceBuild = process.env.BLOCKPILOT_REBUILD_WEB === '1';
+  const prebuiltService = process.env.BLOCKPILOT_PREBUILT === '1';
   if (webBuildIsCurrent() && !forceBuild) {
     log('INFO', '前端介面已就緒');
     return;
+  }
+
+  // systemd 安裝會在啟用服務前完成建置；正式服務不應在唯讀環境執行 npm 或 Vite。
+  if (prebuiltService) {
+    throw new Error('找不到目前版本的前端建置檔。請重新執行 scripts/install-systemd.sh 完成更新。');
   }
 
   const webRoot = path.join(root, 'apps', 'web');

@@ -36,9 +36,9 @@ import {
 function panelVersion(): string {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8')) as { version?: string };
-    return manifest.version?.trim() || '1.0.0';
+    return manifest.version?.trim() || '1.0.1';
   } catch {
-    return '1.0.0';
+    return '1.0.1';
   }
 }
 
@@ -449,7 +449,7 @@ export async function routes(app: FastifyInstance) {
 
   app.get('/api/health', async () => ({
     ok: true,
-    version: '1.0.0',
+    version: '1.0.1',
     uptimeSeconds: Math.floor(process.uptime()),
     time: new Date().toISOString(),
   }));

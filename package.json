@@ -1,6 +1,6 @@
 {
   "name": "blockpilot-panel",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Self-hosted Minecraft Java Edition server management panel for Windows and Linux",

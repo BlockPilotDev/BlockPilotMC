@@ -80,9 +80,18 @@ function updateEnv(updates: Record<string, string>): void {
   while (output.length && output.at(-1) === '') output.pop();
   output.push('');
 
+  const content = output.join(newline);
   const temporaryPath = `${envPath}.tmp-${process.pid}`;
-  fs.writeFileSync(temporaryPath, output.join(newline), { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(temporaryPath, envPath);
+  try {
+    fs.writeFileSync(temporaryPath, content, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(temporaryPath, envPath);
+  } catch (error) {
+    // systemd 可將既有 .env 設為可寫、但維持安裝目錄唯讀；此時無法建立同層暫存檔。
+    try { fs.rmSync(temporaryPath, { force: true }); } catch { /* Ignore cleanup failures. */ }
+    const code = error instanceof Error && 'code' in error ? String(error.code) : '';
+    if (!['EACCES', 'EPERM', 'EROFS'].includes(code) || !fs.existsSync(envPath)) throw error;
+    fs.writeFileSync(envPath, content, { encoding: 'utf8', mode: 0o600 });
+  }
   try { fs.chmodSync(envPath, 0o600); } catch { /* Windows does not expose POSIX mode semantics. */ }
 }
 

@@ -7,11 +7,11 @@
 - Java 17 或 21；實際版本依 Minecraft 與核心需求而定
 - Windows 10/11、Windows Server，或常見 x86_64 Linux 發行版
 
-SQLite 已內建，不需要另外安裝資料庫。含原生模組的 `node_modules` 不能直接跨 Windows 與 Linux 共用；更換平台後請刪除 `node_modules` 並重新安裝相依套件。
+SQLite 已內建，不需要另外安裝資料庫。含原生模組的 `node_modules` 不能直接跨 Windows 與 Linux 共用；更換平台後請重新執行相依套件安裝。
 
 ## Windows
 
-根目錄提供三個啟動檔：
+根目錄提供四個啟動檔：
 
 ```text
 Start-BlockPilot-TW.bat   中文（繁體）
@@ -20,9 +20,9 @@ Start-BlockPilot-EN.bat   English
 Start-BlockPilot.bat      啟動時選擇語言
 ```
 
-三個語言啟動檔都會檢查 npm。若電腦尚未安裝 npm，且系統可以使用 `winget`，啟動檔會安裝 Node.js LTS；接著在需要時執行 `npm install`、建置 API 與 Web，最後開啟 BlockPilotMC 控制台。
+語言啟動檔會檢查 npm。若電腦尚未安裝 npm，且系統可以使用 `winget`，啟動檔會安裝 Node.js LTS；接著在需要時執行 `npm install`、建置 API 與 Web，最後啟動 BlockPilotMC。
 
-手動啟動：
+手動啟動時，先進入含有 `package.json` 的專案根目錄：
 
 ```powershell
 npm install
@@ -31,101 +31,159 @@ npm run build
 npm start
 ```
 
-### Windows 發行包
+## Ubuntu / Debian 一行安裝
 
-GitHub 原始碼不包含 `node.exe`、啟動 EXE、`node_modules` 或已建置的 `dist`。完整 Windows 發行包應在乾淨的 Windows 建置環境中產生：
-
-```powershell
-npm install
-npm run verify
-npm run package:windows
-```
-
-輸出位於 `release/`。發行包不得包含開發用 `.env`、SQLite、JWT 金鑰、世界存檔、背景圖片或備份。ZIP 與主要執行檔建議一併提供 SHA-256。
-
-## Linux
-
-Linux 必須使用 Linux 版 Node.js 與原生相依套件，不能執行 Windows 的 `node.exe` 或啟動 EXE。
-
-### Ubuntu / Debian
+以下指令會安裝必要套件、Node.js 22、Java 21，下載 v1.0.1，完成建置並註冊為 systemd 服務：
 
 ```bash
-sudo apt update
-sudo apt install -y nodejs npm build-essential python3 openjdk-21-jre-headless
+curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.1/scripts/install-ubuntu.sh | sudo bash
+```
+
+安裝完成後：
+
+```bash
+sudo systemctl status blockpilot
+hostname -I
+```
+
+假設主機 IP 是 `192.168.1.50`，同網段瀏覽器開啟：
+
+```text
+http://192.168.1.50:8787
+```
+
+安裝程式會在終端機顯示一次初始管理員密碼。請先保存，再於登入後修改密碼。
+
+## Linux 直接執行
+
+先下載或 clone 專案，並進入含有 `package.json` 的根目錄：
+
+```bash
+git clone --branch v1.0.1 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
+cd BlockPilotMC
 npm ci
-npm run setup-env
 chmod +x start-linux.sh
 ./start-linux.sh
 ```
+
+`start-linux.sh` 會：
+
+- 檢查 Node.js 22–26 與 npm 10 以上版本。
+- 正確辨識 `linux-x64` 等平台識別。
+- 在缺少或平台不一致時重新安裝相依套件。
+- 在 `.env` 不存在時建立隨機管理員密碼。
+- 建置 API 與 Web，再執行 `node app.js`。
+
+停止直接執行的面板時，按 `Ctrl+C`。
 
 ### Fedora
 
 ```bash
-sudo dnf install -y nodejs npm gcc-c++ make python3 java-21-openjdk-headless
+sudo dnf install -y nodejs npm gcc-c++ make python3 java-21-openjdk-headless git
+
+git clone --branch v1.0.1 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
+cd BlockPilotMC
 npm ci
-npm run setup-env
 chmod +x start-linux.sh
 ./start-linux.sh
 ```
 
-`start-linux.sh` 會檢查 Node.js 版本、平台相依套件及必要目錄。若偵測到從其他平台複製來的 `node_modules`，會重新安裝。
+請先確認 `node -v` 為 22–26、`npm -v` 為 10 以上。
 
-### systemd
+## systemd 安裝與更新
+
+在已下載的專案根目錄執行：
 
 ```bash
 chmod +x scripts/install-systemd.sh
 sudo ./scripts/install-systemd.sh
-sudo systemctl status blockpilot
 ```
 
-預設安裝位置為 `/opt/blockpilot`，服務帳號為 `blockpilot`。升級時會保留既有 `.env`、`runtime` 與 `Server`。
+預設安裝位置為 `/opt/blockpilot`，服務帳號為 `blockpilot`。安裝程式會在啟用服務前完成 `npm ci` 與 `npm run build`，正式服務只啟動已建置的 `app.js`，不會在 systemd 的唯讀環境重新安裝或編譯。
+
+升級時會保留：
+
+```text
+/opt/blockpilot/.env
+/opt/blockpilot/runtime
+/opt/blockpilot/Server
+```
 
 常用命令：
 
 ```bash
-sudo systemctl restart blockpilot
+sudo systemctl start blockpilot
 sudo systemctl stop blockpilot
+sudo systemctl restart blockpilot
+sudo systemctl status blockpilot
 sudo journalctl -u blockpilot -f
 ```
 
-服務預設只允許寫入安裝目錄內的 `runtime` 與 `Server`。若要使用其他 Minecraft 儲存路徑，需同步調整 systemd 的 `ReadWritePaths`。
+服務預設允許寫入 `runtime`、`Server` 與既有 `.env`。若要使用安裝目錄外的 Minecraft 路徑，需同步調整 systemd 的 `ReadWritePaths`。
 
-## Docker
+## `.env` 與首次登入
 
-Docker 使用方式請參閱 [DOCKER.md](DOCKER.md)。
+一行安裝與 `scripts/install-systemd.sh` 會自動建立 `/opt/blockpilot/.env`，一般不需要手動執行 `npm run setup-env`。
 
-## 首次登入
-
-`npm run setup-env` 會建立 `.env`，並在終端機顯示一次隨機管理員密碼。請登入後立即修改並妥善保存。
-
-忘記密碼時可執行：
+直接從原始碼執行時，`start-linux.sh` 也會在缺少 `.env` 時自動建立。若要手動執行 npm 指令，必須先進入專案根目錄：
 
 ```bash
-npm run reset-admin -- admin 新密碼
+cd /opt/blockpilot
+sudo -u blockpilot -H npm run setup-env
 ```
 
-新密碼至少 12 個字元。重設後，既有登入工作階段會被撤銷。
+若 `.env` 已存在，setup-env 不會覆蓋。忘記管理員密碼時：
+
+```bash
+cd /opt/blockpilot
+sudo -u blockpilot -H npm run reset-admin -- admin '至少12字元的新密碼'
+sudo systemctl restart blockpilot
+```
 
 ## 區域網路連線
 
-預設本機網址：
+預設設定：
+
+```env
+PORT=8787
+HOST=0.0.0.0
+```
+
+本機網址：
 
 ```text
 http://127.0.0.1:8787
 ```
 
-同網段裝置需要連入時，請使用 `HOST=0.0.0.0`，並只在可信任的內部網路放行面板連接埠。
-
-Windows PowerShell 範例：
-
-```powershell
-New-NetFirewallRule -DisplayName "BlockPilot TCP 8787" -Direction Inbound -Protocol TCP -LocalPort 8787 -Action Allow -Profile Private
-```
-
-Ubuntu UFW 範例：
+Ubuntu UFW 範例，僅允許 `192.168.1.0/24` 網段：
 
 ```bash
 sudo ufw allow from 192.168.1.0/24 to any port 8787 proto tcp
 ```
 
 不要把管理面板直接暴露在未受保護的公網。遠端管理建議搭配 HTTPS、可信反向代理、VPN 或其他存取控制層。
+
+## 啟動失敗時
+
+先查看服務日誌，不要只看 `systemctl status`：
+
+```bash
+sudo journalctl -u blockpilot -b -n 120 --no-pager
+```
+
+也可直接測試已安裝程式：
+
+```bash
+sudo systemctl stop blockpilot
+sudo -u blockpilot -H bash -lc 'cd /opt/blockpilot && node app.js'
+```
+
+完成測試後重新啟動：
+
+```bash
+sudo systemctl restart blockpilot
+```
+
+## Docker
+
+Docker 使用方式請參閱 [DOCKER.md](DOCKER.md)。

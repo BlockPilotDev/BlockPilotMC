@@ -4,7 +4,7 @@
   <h1>BlockPilotMC</h1>
   <p><strong>Self-hosted Minecraft Java server management for Windows and Linux.</strong></p>
 
-  [![Version](https://img.shields.io/badge/version-v1.0.0-2f9e44.svg)](./RELEASE_NOTES.md)
+  [![Version](https://img.shields.io/badge/version-v1.0.1-2f9e44.svg)](./RELEASE_NOTES.md)
   [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-1f6feb.svg)](./docs/INSTALLATION.md)
   [![Node.js](https://img.shields.io/badge/Node.js-22--26-43853d.svg)](https://nodejs.org/)
   [![License](https://img.shields.io/badge/license-Apache%202.0-c97b28.svg)](./LICENSE)
@@ -113,14 +113,27 @@ The first startup creates `.env` and prints a randomly generated administrator p
 
 ### Linux
 
+Ubuntu and Debian can install BlockPilotMC as a systemd service with one command:
+
 ```bash
+curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.1/scripts/install-ubuntu.sh | sudo bash
+```
+
+After installation, open `http://<server-ip>:8787`. The installer prints the initial administrator password once and enables automatic startup.
+
+To run directly from a cloned source folder instead:
+
+```bash
+npm ci
 chmod +x start-linux.sh
 ./start-linux.sh
 ```
 
-For distro-specific packages and systemd setup, see [Installation](docs/INSTALLATION.md).
+`start-linux.sh` creates `.env` when it is missing, installs platform-specific dependencies when required, builds the project, and starts the panel. For firewall, systemd, and manual package instructions, see [Installation](docs/INSTALLATION.md).
 
 ### Manual source startup
+
+Run these commands from the BlockPilotMC project directory containing `package.json`:
 
 ```bash
 npm install

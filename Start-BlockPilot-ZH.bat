@@ -1,13 +1,13 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.0
+REM BlockPilot Minecraft Panel v1.0.1
 REM 功能说明：检查 npm、必要时安装 Node.js、安装依赖、构建项目并启动控制台。
 REM 维护原则：安装流程、运行要求与错误信息如有调整，必须同步更新公开文档。
 
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 cd /d "%~dp0"
-title BlockPilot Minecraft Panel v1.0.0 - 中文简体
+title BlockPilot Minecraft Panel v1.0.1 - 中文简体
 
 call :PrintHeader
 call :EnsureNpm
@@ -95,7 +95,7 @@ exit /b 0
 
 :PrintHeader
 echo ============================================================
-echo   BlockPilot Minecraft Panel v1.0.0
+echo   BlockPilot Minecraft Panel v1.0.1
 echo   Windows 源码启动控制台 - 中文简体
 echo ============================================================
 echo.

@@ -185,7 +185,7 @@ const EN: Record<string, string> = {
   "本機安全": "Local Security",
   "使用 SQLite、JWT、安全登入工作階段與稽核紀錄，並保留自架部署控制權。": "Uses SQLite, JWT, secure sign-in sessions, and audit logs while preserving self-hosted control.",
   "目前版本": "Current Version",
-  "首個 GitHub 公開版本": "First public GitHub release",
+  "穩定維護版本": "Stable maintenance release",
   "尚未設定 Discord 邀請網址": "Discord invite URL is not configured",
   "登出": "Sign Out",
   "通知中心": "Notifications",

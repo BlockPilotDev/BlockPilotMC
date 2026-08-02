@@ -127,7 +127,7 @@ for (const base of ['apps', 'scripts']) {
   }
 }
 
-for (const relative of ['start-linux.sh', 'scripts/install-systemd.sh']) {
+for (const relative of ['start-linux.sh', 'scripts/install-systemd.sh', 'scripts/install-ubuntu.sh']) {
   const target = path.join(root, relative);
   if (!fs.existsSync(target)) {
     failures.push(`缺少必要 Shell 檔：${relative}`);
@@ -136,6 +136,17 @@ for (const relative of ['start-linux.sh', 'scripts/install-systemd.sh']) {
   const text = fs.readFileSync(target, 'utf8');
   if (!/^#!\/usr\/bin\/env bash\n#/.test(text)) failures.push(`Shell 檔缺少 shebang 或檔頭註解：${relative}`);
 }
+
+
+/** Linux 啟動與 systemd 安裝不得再次引入已知的引號或唯讀建置問題。 */
+const linuxLauncher = fs.readFileSync(path.join(root, 'start-linux.sh'), 'utf8');
+const systemdInstaller = fs.readFileSync(path.join(root, 'scripts/install-systemd.sh'), 'utf8');
+const systemdService = fs.readFileSync(path.join(root, 'packaging/systemd/blockpilot.service'), 'utf8');
+if (linuxLauncher.includes('process.platform + \\"-\\" + process.arch')) failures.push('start-linux.sh 含錯誤的 Node.js 引號跳脫');
+if (!linuxLauncher.includes("process.platform + \"-\" + process.arch")) failures.push('start-linux.sh 缺少 Linux 平台識別檢查');
+if (!systemdInstaller.includes('npm ci') || !systemdInstaller.includes('npm run build')) failures.push('systemd 安裝程式必須在啟用服務前完成安裝與建置');
+if (!systemdService.includes('ExecStart=@NODE_BIN@ @BLOCKPILOT_ROOT@/app.js')) failures.push('systemd 服務必須直接啟動預先建置的 app.js');
+if (!systemdService.includes('@BLOCKPILOT_ROOT@/.env')) failures.push('systemd 服務必須允許保存面板網路設定');
 
 /**
  * 公開文件與自有原始碼不得留下外部製作工具或自動生成聲明。
