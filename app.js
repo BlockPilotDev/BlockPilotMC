@@ -44,7 +44,7 @@ process.env.NODE_ENV = process.env.NODE_ENV || 'production';
 ensureInitialEnvironment();
 dotenv.config({ path: envPath, override: true });
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const WEB_BUILD_REVISION = VERSION;
 const PORT = Number(process.env.PORT || 8787);
 const COLOR = process.stdout.isTTY && process.env.NO_COLOR !== '1';

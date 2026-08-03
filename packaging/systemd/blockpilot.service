@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# BlockPilot Minecraft Panel v1.0.1
+# BlockPilot Minecraft Panel v1.0.2
 # 功能說明：以預先建置的正式檔案啟動 BlockPilotMC，並在異常退出後自動重新啟動。
 [Unit]
 Description=BlockPilot Minecraft Panel

@@ -4,7 +4,7 @@
   <h1>BlockPilotMC</h1>
   <p><strong>適用於 Windows 與 Linux 的自架式 Minecraft Java 伺服器管理控制板</strong></p>
 
-  [![版本](https://img.shields.io/badge/版本-v1.0.1-2f9e44.svg)](./RELEASE_NOTES.md)
+  [![版本](https://img.shields.io/badge/版本-v1.0.2-2f9e44.svg)](./RELEASE_NOTES.md)
   [![平台](https://img.shields.io/badge/平台-Windows%20%7C%20Linux-1f6feb.svg)](./docs/INSTALLATION.md)
   [![Node.js](https://img.shields.io/badge/Node.js-22--26-43853d.svg)](https://nodejs.org/)
   [![授權](https://img.shields.io/badge/授權-Apache%202.0-c97b28.svg)](./LICENSE)
@@ -107,7 +107,9 @@ Start-BlockPilot-EN.bat   English
 Start-BlockPilot.bat      啟動時選擇語言
 ```
 
-三個語言版本都會檢查 npm；若未安裝且電腦可使用 `winget`，會安裝 Node.js LTS。接著安裝相依套件、建置 API 與前端，最後開啟 BlockPilotMC 控制台。
+三個語言版本都會檢查 npm；若未安裝且電腦可使用 `winget`，會安裝 Node.js LTS。啟動器會依 `package-lock.json` 安裝固定版本的相依套件並建置專案。完成後，Windows 會開啟兩個控制台：WEB 啟動視窗顯示面板網址，API 視窗顯示服務訊息。成功的 Dashboard 輪詢不再逐筆輸出，避免 API 視窗快速洗版。
+
+BlockPilotMC v1.0.2 改用內含 Windows x64 預編譯檔的 `better-sqlite3` 13.0.2，因此一般支援的 Windows x64 環境不需要事先安裝 Python 或 Visual Studio Build Tools。若 npm 仍退回原生編譯，啟動器會把完整內容保存到 `runtime/install/npm-install.log`，並以簡短訊息提示安裝 Python 3，以及含有「使用 C++ 的桌面開發」工作負載的 Visual Studio 2022 Build Tools。正式環境相依套件稽核則保存於 `runtime/install/npm-audit.log`，只回報結果，不會自動套用可能造成不相容的強制修正。
 
 第一次啟動會建立 `.env`，並在控制台顯示隨機管理員密碼。請先保存，再於登入後修改密碼。
 
@@ -116,7 +118,7 @@ Start-BlockPilot.bat      啟動時選擇語言
 Ubuntu 與 Debian 可使用一行指令安裝為 systemd 服務：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.1/scripts/install-ubuntu.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.2/scripts/install-ubuntu.sh | sudo bash
 ```
 
 安裝完成後開啟 `http://<主機IP>:8787`。安裝程式會顯示一次初始管理員密碼，並設定開機自動啟動。
@@ -136,7 +138,7 @@ chmod +x start-linux.sh
 請先進入含有 `package.json` 的 BlockPilotMC 專案根目錄，再執行：
 
 ```bash
-npm install
+npm ci
 npm run setup-env
 npm run build
 npm start

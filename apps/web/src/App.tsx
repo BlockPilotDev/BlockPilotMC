@@ -501,7 +501,7 @@ export function App() {
         {/* 側欄狀態銘牌只呈現本機面板狀態，不額外呼叫 API，避免增加輪詢負擔。 */}
         <div className="sidebar-system" aria-label="BlockPilot status">
           <div className="sidebar-system-line"><i className="square-led" />PANEL ONLINE</div>
-          <div className="sidebar-system-meta"><span>LOCAL API</span><b>v1.0.1</b></div>
+          <div className="sidebar-system-meta"><span>LOCAL API</span><b>v1.0.2</b></div>
         </div>
         <div className="sidebar-bottom"><LanguageSwitcher /><button type="button" onClick={() => void endSession()}><LogOut />登出</button></div>
       </aside>
@@ -2211,7 +2211,7 @@ function AboutPage() {
       <article><ShieldCheck /><strong>本機部署</strong><p>面板資料、帳號紀錄和伺服器檔案都由自己的主機保存。</p></article>
     </div>
     <section className="about-release">
-      <div><span>目前版本</span><strong>v1.0.1</strong><small>穩定維護版本</small></div>
+      <div><span>目前版本</span><strong>v1.0.2</strong><small>穩定維護版本</small></div>
       <div className="about-links">
         <a className="primary inline" href={PROJECT_LINKS.github} target="_blank" rel="noreferrer"><Github />GitHub</a>
         {PROJECT_LINKS.discord

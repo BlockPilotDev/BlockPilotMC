@@ -19,7 +19,7 @@ BlockPilot 是自架式軟體。帳號、伺服器設定、稽核、備份與主
 - PaperMC、Purpur、Fabric、Forge、NeoForge 與 Mojang：核心及版本資訊。
 - Modrinth：模組、插件與模組包資訊及檔案。
 - GeyserMC：相關元件資訊及檔案。
-- CurseForge：v1.0.1 的官方 API Key 整合規劃已暫停；目前不會使用 CurseForge 官方 API，僅在管理員主動匯入公開網址時進行最佳努力解析。
+- CurseForge：v1.0.2 的官方 API Key 整合規劃已暫停；目前不會使用 CurseForge 官方 API，僅在管理員主動匯入公開網址時進行最佳努力解析。
 
 外部服務可能收到來源 IP、User-Agent、查詢字詞、專案或版本識別資訊。其處理方式由各服務的條款與隱私政策規範。
 

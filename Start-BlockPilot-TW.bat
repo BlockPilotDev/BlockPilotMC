@@ -1,65 +1,104 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.1
-REM 功能說明：檢查 npm、必要時安裝 Node.js、安裝相依套件、建置專案並啟動控制台。
-REM 維護原則：安裝流程、執行需求與錯誤訊息若有調整，必須同步更新公開文件。
+REM BlockPilot Minecraft Panel v1.0.2
+REM 功能說明：檢查 npm、安裝相依套件、建置專案，並將 WEB 與 API 控制台分開顯示。
+REM 維護原則：分離控制台的啟動流程若有調整，必須同步更新公開文件。
 
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
+title BlockPilotMC WEB v1.0.2 - 中文繁體
 cd /d "%~dp0"
-title BlockPilot Minecraft Panel v1.0.1 - 中文繁體
+set "PANEL_PORT=8787"
 
 call :PrintHeader
 call :EnsureNpm
 if errorlevel 1 goto :Failed
 
-REM 僅在 node_modules 不存在或 package-lock.json 已變更時執行 npm install，避免每次啟動重複下載。
+REM Install dependencies only when node_modules is missing or package-lock.json has changed.
 set "NEED_INSTALL=0"
 if not exist "node_modules\" set "NEED_INSTALL=1"
 if not exist "package-lock.json" (
   echo [錯誤] 找不到 package-lock.json，請確認原始碼已完整解壓縮。
   goto :Failed
 )
-
 for /f "usebackq delims=" %%H in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "(Get-FileHash -Algorithm SHA256 'package-lock.json').Hash"`) do set "CURRENT_LOCK_HASH=%%H"
 if not defined CURRENT_LOCK_HASH (
-  echo [警告] 無法計算 package-lock.json 雜湊，將重新執行 npm install。
+  echo [警告] 無法計算 package-lock.json 雜湊，將重新執行 npm ci。
   set "NEED_INSTALL=1"
 )
-
 set "SAVED_LOCK_HASH="
 if exist ".blockpilot-npm-lock.sha256" set /p SAVED_LOCK_HASH=<".blockpilot-npm-lock.sha256"
 if /I not "!CURRENT_LOCK_HASH!"=="!SAVED_LOCK_HASH!" set "NEED_INSTALL=1"
-
 if "!NEED_INSTALL!"=="1" (
-  echo [資訊] 正在安裝或更新專案相依套件...
-  call npm install
-  if errorlevel 1 (
-    echo [錯誤] npm install 執行失敗。
-    goto :Failed
-  )
+  echo [資訊] 正在準備專案相依套件...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\windows\Install-Dependencies.ps1" -Locale "zh-TW"
+  if errorlevel 1 goto :Failed
   if defined CURRENT_LOCK_HASH >".blockpilot-npm-lock.sha256" echo !CURRENT_LOCK_HASH!
 ) else (
   echo [資訊] npm 與專案相依套件已就緒，略過安裝。
 )
 
-REM GitHub 原始碼不包含 dist，啟動前必須先建置 API 與 Web 介面。
-echo [資訊] 正在建置 BlockPilotMC...
+REM GitHub source archives do not include dist folders, so build the API and web interface before startup.
+echo [資訊] 正在建置 API 與 WEB 介面...
 call npm run build
 if errorlevel 1 (
   echo [錯誤] BlockPilotMC 建置失敗。
   goto :Failed
 )
 
-echo [資訊] 正在開啟 BlockPilotMC 控制台...
-call npm start
-set "EXIT_CODE=%ERRORLEVEL%"
-if not "%EXIT_CODE%"=="0" (
-  echo.
-  echo [錯誤] BlockPilotMC 已停止，錯誤碼：%EXIT_CODE%
+call :ReadPanelPort
+call :ApiIsReady
+if not errorlevel 1 (
+  echo [資訊] 偵測到連接埠 !PANEL_PORT! 已有 BlockPilotMC API 正常運行。
+  goto :ApiReady
+)
+echo [資訊] 正在開啟獨立的 BlockPilotMC API 控制台...
+call :StartApiConsole
+if errorlevel 1 goto :Failed
+echo [資訊] 正在等待 API 啟動完成...
+call :WaitForApi
+if errorlevel 1 (
+  echo [錯誤] API 未能在時間內啟動，請查看另一個 API 控制台的錯誤訊息。
   goto :Failed
 )
+
+:ApiReady
+set "PANEL_URL=http://127.0.0.1:!PANEL_PORT!"
+echo.
+echo [資訊] WEB 介面已就緒：
+echo   !PANEL_URL!
+echo [資訊] API 訊息只會顯示在獨立的 API 控制台。
+echo [資訊] 瀏覽器開啟後可關閉此 WEB 視窗，API 仍會繼續運行。
+echo [資訊] 若要停止 BlockPilotMC，請在 API 控制台按 Ctrl+C。
+start "" "!PANEL_URL!"
+echo.
+pause
 exit /b 0
+
+:ReadPanelPort
+REM Read PORT from .env without exposing any other environment values in the console.
+for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=8787; if(Test-Path '.env'){ $line=Get-Content '.env' ^| Where-Object { $_ -match '^\s*PORT\s*=' } ^| Select-Object -Last 1; if($line){ $candidate=($line -split '=',2)[1].Trim(); $number=0; if([int]::TryParse($candidate,[ref]$number) -and $number -ge 1 -and $number -le 65535){ $p=$number } } }; Write-Output $p"`) do set "PANEL_PORT=%%P"
+exit /b 0
+
+:ApiIsReady
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $response=Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:!PANEL_PORT!/api/health' -TimeoutSec 2; if($response.StatusCode -eq 200){ exit 0 } } catch {}; exit 1" >nul 2>&1
+exit /b %ERRORLEVEL%
+
+:StartApiConsole
+if not exist "scripts\windows\Start-BlockPilot-API.cmd" (
+  echo [錯誤] 找不到 scripts\windows\Start-BlockPilot-API.cmd。
+  exit /b 1
+)
+start "BlockPilotMC API v1.0.2" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd"
+if errorlevel 1 (
+  echo [錯誤] 無法開啟獨立 API 控制台。
+  exit /b 1
+)
+exit /b 0
+
+:WaitForApi
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$url='http://127.0.0.1:!PANEL_PORT!/api/health'; for($i=0; $i -lt 45; $i++){ try { $response=Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 2; if($response.StatusCode -eq 200){ exit 0 } } catch {}; Start-Sleep -Milliseconds 750 }; exit 1" >nul 2>&1
+exit /b %ERRORLEVEL%
 
 :EnsureNpm
 REM 優先使用系統現有的 npm；找不到時，再透過 winget 安裝包含 npm 的 Node.js LTS。
@@ -68,7 +107,6 @@ if not errorlevel 1 (
   for /f "usebackq delims=" %%V in (`npm --version`) do echo [資訊] 已偵測 npm %%V。
   exit /b 0
 )
-
 echo [警告] 未偵測到 npm，將嘗試透過 winget 安裝 Node.js LTS（包含 npm）。
 where winget >nul 2>&1
 if errorlevel 1 (
@@ -76,14 +114,12 @@ if errorlevel 1 (
   echo [資訊] 請先從 Node.js 官方網站安裝 Node.js 22 或更新版本，再重新執行本檔案。
   exit /b 1
 )
-
 winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
 if errorlevel 1 (
   echo [錯誤] Node.js LTS 自動安裝失敗。
   exit /b 1
 )
-
-REM 將常見 Node.js 安裝位置加入本次控制台 PATH，避免要求使用者立刻重新啟動 Windows。
+REM Add the common Node.js installation path to this console session so Windows does not need to be restarted.
 if exist "%ProgramFiles%\nodejs\npm.cmd" set "PATH=%ProgramFiles%\nodejs;%PATH%"
 where npm >nul 2>&1
 if errorlevel 1 (
@@ -95,8 +131,8 @@ exit /b 0
 
 :PrintHeader
 echo ============================================================
-echo   BlockPilot Minecraft Panel v1.0.1
-echo   Windows 原始碼啟動控制台 - 中文繁體
+echo   BlockPilot Minecraft Panel v1.0.2
+echo   WEB 啟動控制台 - 中文繁體
 echo ============================================================
 echo.
 exit /b 0

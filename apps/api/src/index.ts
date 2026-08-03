@@ -19,7 +19,13 @@ import { routes } from './routes.js';
 import { backupScheduler } from './backup-scheduler.js';
 import { isAllowedCorsOrigin, panelAccessUrls } from './network-access.js';
 
-const app = Fastify({ logger: true, bodyLimit: 3 * 1024 * 1024 });
+const app = Fastify({
+  logger: true,
+  // Dashboard polling can generate several successful requests per second. Keep the API console readable
+  // by suppressing Fastify's automatic request start/completion records. Errors and slow requests remain visible.
+  disableRequestLogging: true,
+  bodyLimit: 3 * 1024 * 1024,
+});
 
 // 僅允許本機、目前網卡位址或管理員明確設定的瀏覽器來源。
 // 同網段手機使用主機 LAN IP 開啟面板時，不再受單一 localhost Origin 限制。
@@ -40,6 +46,20 @@ app.addHook('onRequest', async (request, reply) => {
   reply.header('Referrer-Policy', 'no-referrer');
   reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   if (request.raw.url?.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
+});
+
+// Log only failed or unusually slow requests. Query strings are removed so secrets are not copied into logs.
+app.addHook('onResponse', async (request, reply) => {
+  const responseTime = Math.round(reply.elapsedTime);
+  if (reply.statusCode < 400 && responseTime < 1_000) return;
+  const details = {
+    method: request.method,
+    url: request.url.split('?', 1)[0],
+    statusCode: reply.statusCode,
+    responseTime,
+  };
+  if (reply.statusCode >= 400) request.log.warn(details, 'request failed');
+  else request.log.info(details, 'slow request');
 });
 
 await app.register(routes);

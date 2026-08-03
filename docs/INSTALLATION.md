@@ -20,12 +20,36 @@ Start-BlockPilot-EN.bat   English
 Start-BlockPilot.bat      啟動時選擇語言
 ```
 
-語言啟動檔會檢查 npm。若電腦尚未安裝 npm，且系統可以使用 `winget`，啟動檔會安裝 Node.js LTS；接著在需要時執行 `npm install`、建置 API 與 Web，最後啟動 BlockPilotMC。
+語言啟動檔會檢查 npm。若電腦尚未安裝 npm，且系統可以使用 `winget`，啟動檔會安裝 Node.js LTS；接著依 `package-lock.json` 執行 `npm ci` 並建置 API 與 Web。啟動完成後會保留兩個視窗：`WEB` 視窗顯示面板網址與啟動狀態，`API` 視窗顯示後端服務訊息。瀏覽器開啟後可關閉 WEB 視窗；若要停止面板，請在 API 視窗按 `Ctrl+C`。
+
+### Windows 原生模組備援工具
+
+BlockPilotMC v1.0.2 使用 `better-sqlite3` 13.0.2。在支援的 Windows x64 與 Node.js 22–26 環境中，npm 應直接取得套件提供的預編譯檔，正常情況不必另外安裝 Python 或 C++ 編譯器。
+
+如果下載的套件不適用於目前架構、快取損壞，或 npm 仍嘗試執行 `node-gyp`，啟動器會停止安裝並顯示簡短指引。此時才需要：
+
+- Python 3；Python 3.12 以上需搭配 node-gyp 10 以上。
+- Visual Studio 2022 Build Tools。
+- **使用 C++ 的桌面開發（Desktop development with C++）** 工作負載。
+
+可使用啟動器顯示的 `winget` 指令安裝。完整 npm 輸出不會洗滿啟動視窗，而是保存到：
+
+```text
+runtime/install/npm-install.log
+```
+
+安裝成功後會另外執行正式環境相依套件稽核，結果保存到：
+
+```text
+runtime/install/npm-audit.log
+```
+
+稽核結果不會自動執行 `npm audit fix --force`，避免未經測試的破壞性升級。
 
 手動啟動時，先進入含有 `package.json` 的專案根目錄：
 
 ```powershell
-npm install
+npm ci
 npm run setup-env
 npm run build
 npm start
@@ -33,10 +57,10 @@ npm start
 
 ## Ubuntu / Debian 一行安裝
 
-以下指令會安裝必要套件、Node.js 22、Java 21，下載 v1.0.1，完成建置並註冊為 systemd 服務：
+以下指令會安裝必要套件、Node.js 22、Java 21，下載 v1.0.2，完成建置並註冊為 systemd 服務：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.1/scripts/install-ubuntu.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.2/scripts/install-ubuntu.sh | sudo bash
 ```
 
 安裝完成後：
@@ -59,7 +83,7 @@ http://192.168.1.50:8787
 先下載或 clone 專案，並進入含有 `package.json` 的根目錄：
 
 ```bash
-git clone --branch v1.0.1 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
+git clone --branch v1.0.2 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
 cd BlockPilotMC
 npm ci
 chmod +x start-linux.sh
@@ -81,7 +105,7 @@ chmod +x start-linux.sh
 ```bash
 sudo dnf install -y nodejs npm gcc-c++ make python3 java-21-openjdk-headless git
 
-git clone --branch v1.0.1 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
+git clone --branch v1.0.2 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
 cd BlockPilotMC
 npm ci
 chmod +x start-linux.sh

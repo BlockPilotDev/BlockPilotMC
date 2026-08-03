@@ -4,7 +4,7 @@
   <h1>BlockPilotMC</h1>
   <p><strong>Self-hosted Minecraft Java server management for Windows and Linux.</strong></p>
 
-  [![Version](https://img.shields.io/badge/version-v1.0.1-2f9e44.svg)](./RELEASE_NOTES.md)
+  [![Version](https://img.shields.io/badge/version-v1.0.2-2f9e44.svg)](./RELEASE_NOTES.md)
   [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-1f6feb.svg)](./docs/INSTALLATION.md)
   [![Node.js](https://img.shields.io/badge/Node.js-22--26-43853d.svg)](https://nodejs.org/)
   [![License](https://img.shields.io/badge/license-Apache%202.0-c97b28.svg)](./LICENSE)
@@ -107,7 +107,9 @@ Start-BlockPilot-ZH.bat   Simplified Chinese
 Start-BlockPilot.bat      Language selection menu
 ```
 
-All three language launchers check for npm, install Node.js LTS through `winget` when needed, install project dependencies, build the API and web interface, and then open the BlockPilotMC console.
+All three language launchers check for npm, install Node.js LTS through `winget` when needed, install the locked project dependencies, and build the project. Windows then opens two consoles: a WEB startup window with the panel address, and a separate API window for service messages. Routine successful dashboard polling is hidden so the API console remains readable.
+
+BlockPilotMC v1.0.2 uses `better-sqlite3` 13.0.2, which includes Windows x64 prebuilt files. Python and Visual Studio Build Tools are therefore not expected for a normal supported Windows x64 installation. If npm has to fall back to native compilation, the launcher stores the full output in `runtime/install/npm-install.log` and shows concise instructions for Python 3 and Visual Studio 2022 Build Tools with the **Desktop development with C++** workload. A production-dependency audit is saved separately as `runtime/install/npm-audit.log`; findings are reported without applying an automatic breaking update.
 
 The first startup creates `.env` and prints a randomly generated administrator password. Save it and change the password after signing in.
 
@@ -116,7 +118,7 @@ The first startup creates `.env` and prints a randomly generated administrator p
 Ubuntu and Debian can install BlockPilotMC as a systemd service with one command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.1/scripts/install-ubuntu.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.2/scripts/install-ubuntu.sh | sudo bash
 ```
 
 After installation, open `http://<server-ip>:8787`. The installer prints the initial administrator password once and enables automatic startup.
@@ -136,7 +138,7 @@ chmod +x start-linux.sh
 Run these commands from the BlockPilotMC project directory containing `package.json`:
 
 ```bash
-npm install
+npm ci
 npm run setup-env
 npm run build
 npm start

@@ -61,6 +61,8 @@ const requiredFiles = [
   'Start-BlockPilot-EN.bat',
   'Start-BlockPilot-TW.bat',
   'Start-BlockPilot-ZH.bat',
+  'scripts/windows/Start-BlockPilot-API.cmd',
+  'scripts/windows/Install-Dependencies.ps1',
 ];
 for (const relative of requiredFiles) {
   if (!fs.existsSync(path.join(root, relative))) failures.push(`缺少必要公開文件：${relative}`);
@@ -76,16 +78,33 @@ if (fs.existsSync(windowsSelectorPath)) {
   if (!/Start-BlockPilot-ZH\.bat/i.test(selector)) failures.push('Start-BlockPilot.bat 未連結簡體中文啟動器');
 }
 
-/** 三個語言啟動器都必須具備 npm 偵測、相依套件安裝與控制台啟動流程。 */
+/** 三個語言啟動器都必須具備 npm 偵測、相依套件安裝、建置與雙控制台啟動流程。 */
 for (const relative of ['Start-BlockPilot-EN.bat', 'Start-BlockPilot-TW.bat', 'Start-BlockPilot-ZH.bat']) {
   const target = path.join(root, relative);
   if (!fs.existsSync(target)) continue;
   const launcher = fs.readFileSync(target, 'utf8');
   if (!/^@echo off\r?\nREM SPDX-License-Identifier: Apache-2.0\r?\nREM BlockPilot Minecraft Panel/m.test(launcher)) failures.push(`${relative} 缺少 Apache-2.0 檔頭說明`);
   if (!/where npm/i.test(launcher)) failures.push(`${relative} 缺少 npm 偵測`);
-  if (!/npm install/i.test(launcher)) failures.push(`${relative} 缺少 npm install`);
-  if (!/npm start/i.test(launcher)) failures.push(`${relative} 缺少控制台啟動命令`);
+  if (!/Install-Dependencies\.ps1/i.test(launcher)) failures.push(`${relative} 缺少相依套件安裝輔助程式`);
+  if (!/Start-BlockPilot-API\.cmd/i.test(launcher) || !/start "BlockPilotMC API/i.test(launcher)) failures.push(`${relative} 缺少獨立 API 控制台啟動流程`);
+  if (!/WEB/i.test(launcher) || !/api\/health/i.test(launcher)) failures.push(`${relative} 缺少 WEB 控制台或 API 就緒檢查`);
 }
+
+
+/** API 輔助啟動器必須直接執行 app.js，且 API 預設不得輸出高頻成功輪詢紀錄。 */
+const windowsApiLauncher = fs.readFileSync(path.join(root, 'scripts/windows/Start-BlockPilot-API.cmd'), 'utf8');
+const apiEntrySource = fs.readFileSync(path.join(root, 'apps/api/src/index.ts'), 'utf8');
+if (!/node app\.js/i.test(windowsApiLauncher)) failures.push('Windows API 控制台未直接啟動 app.js');
+if (!apiEntrySource.includes('disableRequestLogging: true')) failures.push('API 未停用高頻預設請求紀錄');
+if (!apiEntrySource.includes("request.url.split('?', 1)[0]")) failures.push('API 重要請求紀錄未移除查詢字串');
+
+/** Windows dependency helper must keep verbose native-build logs out of the launcher and provide localized diagnostics. */
+const windowsDependencyInstaller = fs.readFileSync(path.join(root, 'scripts/windows/Install-Dependencies.ps1'), 'utf8');
+if (!windowsDependencyInstaller.includes('npm-install.log')) failures.push('Windows 相依套件安裝器未保存完整 npm 日誌');
+if (!windowsDependencyInstaller.includes("@('ci', '--no-audit', '--fund=false')")) failures.push('Windows 相依套件安裝器未使用 package-lock 可重現安裝');
+if (!windowsDependencyInstaller.includes('Test-PythonAvailable')) failures.push('Windows 相依套件安裝器缺少 Python 備援檢查');
+if (!windowsDependencyInstaller.includes('Microsoft.VisualStudio.Component.VC.Tools.x86.x64')) failures.push('Windows 相依套件安裝器缺少 Visual C++ Build Tools 備援檢查');
+if (!windowsDependencyInstaller.includes('zh-TW') || !windowsDependencyInstaller.includes('zh-CN')) failures.push('Windows 相依套件安裝器缺少繁中或簡中訊息');
 
 
 /** 公開授權必須在 LICENSE、NOTICE、套件資訊與三語 README 中保持一致。 */

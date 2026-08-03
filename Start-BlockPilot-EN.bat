@@ -1,13 +1,14 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.1
-REM Purpose: Check npm, install Node.js when needed, install dependencies, build the project, and start the panel.
-REM Maintenance: Keep installation behavior, requirements, and error messages synchronized with the public documentation.
+REM BlockPilot Minecraft Panel v1.0.2
+REM Purpose: Check npm, install dependencies, build the project, and open separate WEB and API consoles.
+REM Maintenance: Keep the split-console startup flow synchronized with the public documentation.
 
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
+title BlockPilotMC WEB v1.0.2 - English
 cd /d "%~dp0"
-title BlockPilot Minecraft Panel v1.0.1 - English
+set "PANEL_PORT=8787"
 
 call :PrintHeader
 call :EnsureNpm
@@ -20,46 +21,84 @@ if not exist "package-lock.json" (
   echo [ERROR] package-lock.json was not found. Make sure the source archive was extracted completely.
   goto :Failed
 )
-
 for /f "usebackq delims=" %%H in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "(Get-FileHash -Algorithm SHA256 'package-lock.json').Hash"`) do set "CURRENT_LOCK_HASH=%%H"
 if not defined CURRENT_LOCK_HASH (
-  echo [WARN] The package-lock.json hash could not be calculated. npm install will run again.
+  echo [WARN] The package-lock.json hash could not be calculated. npm ci will run again.
   set "NEED_INSTALL=1"
 )
-
 set "SAVED_LOCK_HASH="
 if exist ".blockpilot-npm-lock.sha256" set /p SAVED_LOCK_HASH=<".blockpilot-npm-lock.sha256"
 if /I not "!CURRENT_LOCK_HASH!"=="!SAVED_LOCK_HASH!" set "NEED_INSTALL=1"
-
 if "!NEED_INSTALL!"=="1" (
-  echo [INFO] Installing or updating project dependencies...
-  call npm install
-  if errorlevel 1 (
-    echo [ERROR] npm install failed.
-    goto :Failed
-  )
+  echo [INFO] Preparing project dependencies...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\windows\Install-Dependencies.ps1" -Locale "en"
+  if errorlevel 1 goto :Failed
   if defined CURRENT_LOCK_HASH >".blockpilot-npm-lock.sha256" echo !CURRENT_LOCK_HASH!
 ) else (
   echo [INFO] npm and project dependencies are ready. Installation was skipped.
 )
 
 REM GitHub source archives do not include dist folders, so build the API and web interface before startup.
-echo [INFO] Building BlockPilotMC...
+echo [INFO] Building the API and WEB interface...
 call npm run build
 if errorlevel 1 (
   echo [ERROR] The BlockPilotMC build failed.
   goto :Failed
 )
 
-echo [INFO] Starting the BlockPilotMC console...
-call npm start
-set "EXIT_CODE=%ERRORLEVEL%"
-if not "%EXIT_CODE%"=="0" (
-  echo.
-  echo [ERROR] BlockPilotMC stopped with exit code %EXIT_CODE%.
+call :ReadPanelPort
+call :ApiIsReady
+if not errorlevel 1 (
+  echo [INFO] An existing BlockPilotMC API is already responding on port !PANEL_PORT!.
+  goto :ApiReady
+)
+echo [INFO] Opening a separate BlockPilotMC API console...
+call :StartApiConsole
+if errorlevel 1 goto :Failed
+echo [INFO] Waiting for the API to become ready...
+call :WaitForApi
+if errorlevel 1 (
+  echo [ERROR] The API did not become ready. Review the separate API console for details.
   goto :Failed
 )
+
+:ApiReady
+set "PANEL_URL=http://127.0.0.1:!PANEL_PORT!"
+echo.
+echo [INFO] The WEB interface is ready:
+echo   !PANEL_URL!
+echo [INFO] API messages are shown only in the separate API console.
+echo [INFO] You may close this WEB window after the browser opens; the API will keep running.
+echo [INFO] To stop BlockPilotMC, press Ctrl+C in the API console.
+start "" "!PANEL_URL!"
+echo.
+pause
 exit /b 0
+
+:ReadPanelPort
+REM Read PORT from .env without exposing any other environment values in the console.
+for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=8787; if(Test-Path '.env'){ $line=Get-Content '.env' ^| Where-Object { $_ -match '^\s*PORT\s*=' } ^| Select-Object -Last 1; if($line){ $candidate=($line -split '=',2)[1].Trim(); $number=0; if([int]::TryParse($candidate,[ref]$number) -and $number -ge 1 -and $number -le 65535){ $p=$number } } }; Write-Output $p"`) do set "PANEL_PORT=%%P"
+exit /b 0
+
+:ApiIsReady
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $response=Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:!PANEL_PORT!/api/health' -TimeoutSec 2; if($response.StatusCode -eq 200){ exit 0 } } catch {}; exit 1" >nul 2>&1
+exit /b %ERRORLEVEL%
+
+:StartApiConsole
+if not exist "scripts\windows\Start-BlockPilot-API.cmd" (
+  echo [ERROR] scripts\windows\Start-BlockPilot-API.cmd was not found.
+  exit /b 1
+)
+start "BlockPilotMC API v1.0.2" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd"
+if errorlevel 1 (
+  echo [ERROR] The separate API console could not be opened.
+  exit /b 1
+)
+exit /b 0
+
+:WaitForApi
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$url='http://127.0.0.1:!PANEL_PORT!/api/health'; for($i=0; $i -lt 45; $i++){ try { $response=Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 2; if($response.StatusCode -eq 200){ exit 0 } } catch {}; Start-Sleep -Milliseconds 750 }; exit 1" >nul 2>&1
+exit /b %ERRORLEVEL%
 
 :EnsureNpm
 REM Use the installed npm when available; otherwise install Node.js LTS through winget.
@@ -68,7 +107,6 @@ if not errorlevel 1 (
   for /f "usebackq delims=" %%V in (`npm --version`) do echo [INFO] npm %%V detected.
   exit /b 0
 )
-
 echo [WARN] npm was not found. The launcher will try to install Node.js LTS, including npm, through winget.
 where winget >nul 2>&1
 if errorlevel 1 (
@@ -76,13 +114,11 @@ if errorlevel 1 (
   echo [INFO] Install Node.js 22 or later from the official Node.js website, then run this file again.
   exit /b 1
 )
-
 winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
 if errorlevel 1 (
   echo [ERROR] The automatic Node.js LTS installation failed.
   exit /b 1
 )
-
 REM Add the common Node.js installation path to this console session so Windows does not need to be restarted.
 if exist "%ProgramFiles%\nodejs\npm.cmd" set "PATH=%ProgramFiles%\nodejs;%PATH%"
 where npm >nul 2>&1
@@ -95,8 +131,8 @@ exit /b 0
 
 :PrintHeader
 echo ============================================================
-echo   BlockPilot Minecraft Panel v1.0.1
-echo   Windows Source Startup Console - English
+echo   BlockPilot Minecraft Panel v1.0.2
+echo   WEB Startup Console - English
 echo ============================================================
 echo.
 exit /b 0
