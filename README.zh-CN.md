@@ -166,11 +166,7 @@ WEB_ORIGINS=http://localhost:8787,http://127.0.0.1:8787
 
 “设置”页面可以修改面板端口和可选绑定 IP。网络设置保存后，需要重新启动 BlockPilotMC。
 
-GitHub 与 Discord 官方链接请修改：
-
-```text
-apps/web/src/project-links.ts
-```
+请勿提交 `.env`、运行数据、服务器文件、凭证或 API Key。公开源码检查请参阅 [设置说明](docs/CONFIGURATION.md)。
 
 ## 文档
 
@@ -182,7 +178,7 @@ apps/web/src/project-links.ts
 - [故障排除](docs/TROUBLESHOOTING.md)
 - [升级说明](docs/UPGRADING.md)
 - [隐私与外部连接](docs/PRIVACY.md)
-- [CurseForge 集成](docs/CURSEFORGE_INTEGRATION.md)
+- [CurseForge API 集成状态（暂停规划）](docs/CURSEFORGE_INTEGRATION.md)
 - [安全政策](SECURITY.md)
 - [贡献指南](CONTRIBUTING.md)
 - [第三方声明](THIRD_PARTY_NOTICES.md)

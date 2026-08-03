@@ -166,11 +166,7 @@ WEB_ORIGINS=http://localhost:8787,http://127.0.0.1:8787
 
 The panel Settings page can update the port and optional bind IP. Network changes take effect after restarting BlockPilotMC.
 
-Official GitHub and Discord links are maintained in:
-
-```text
-apps/web/src/project-links.ts
-```
+Do not commit `.env`, runtime data, server files, credentials, or API keys. See [Configuration](docs/CONFIGURATION.md) for the public-source checklist.
 
 ## Documentation
 
@@ -182,7 +178,7 @@ apps/web/src/project-links.ts
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Upgrade guide](docs/UPGRADING.md)
 - [Privacy and external connections](docs/PRIVACY.md)
-- [CurseForge integration](docs/CURSEFORGE_INTEGRATION.md)
+- [CurseForge API integration status (planning paused)](docs/CURSEFORGE_INTEGRATION.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)

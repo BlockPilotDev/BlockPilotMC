@@ -59,7 +59,7 @@ For remote administration, use HTTPS behind a trusted reverse proxy, a VPN, or a
 ## Current limits
 
 - One installation manages one host.
-- CurseForge integration requires an approved API key and must follow project file-distribution permissions.
+- CurseForge API-key integration is paused in v1.0.1. Server Pack ZIP upload, Modrinth `.mrpack`, and best-effort public URL import remain available.
 - Windows and Linux release archives should be built and tested on their target platform.
 
 ## License

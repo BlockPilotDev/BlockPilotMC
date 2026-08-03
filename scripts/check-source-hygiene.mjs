@@ -105,6 +105,28 @@ for (const relative of ['README.md', 'README.zh-TW.md', 'README.zh-CN.md']) {
 }
 
 /** runtime 與 Server 只能保留 .keep，避免資料庫、世界或金鑰被加入版本控制。 */
+
+/** 公開設定文件只能包含範例值，不得揭露實際秘密或內部操作資料。 */
+const configurationPath = path.join(root, 'docs/CONFIGURATION.md');
+const envExamplePath = path.join(root, '.env.example');
+for (const [label, target] of [['docs/CONFIGURATION.md', configurationPath], ['.env.example', envExamplePath]]) {
+  if (!fs.existsSync(target)) {
+    failures.push(`缺少公開設定文件：${label}`);
+    continue;
+  }
+  const text = fs.readFileSync(target, 'utf8');
+  if (/CURSEFORGE_API_KEY\s*=\s*[^\s<]+/i.test(text)) failures.push(`${label} 不得包含 CurseForge API Key 值`);
+  if (/ADMIN_PASSWORD\s*=\s*(?!replace-with-a-long-random-password)[^\s<]+/i.test(text)) failures.push(`${label} 含非範例管理員密碼`);
+  if (/BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY/i.test(text)) failures.push(`${label} 含私人金鑰`);
+  if (/\b(?:ghp|github_pat)_[A-Za-z0-9_]{20,}\b/.test(text)) failures.push(`${label} 含 GitHub Token`);
+}
+if (fs.existsSync(configurationPath)) {
+  const configuration = fs.readFileSync(configurationPath, 'utf8');
+  if (!configuration.includes('不應提交到 GitHub 的內容')) failures.push('CONFIGURATION.md 缺少公開提交安全清單');
+  if (configuration.includes('apps/web/src/project-links.ts')) failures.push('CONFIGURATION.md 不應包含維護者專用的專案連結修改路徑');
+  if (configuration.includes('runtime/security/')) failures.push('CONFIGURATION.md 不應公開不必要的安全儲存內部路徑');
+}
+
 for (const directory of ['runtime', 'Server']) {
   const files = filesUnder(path.join(root, directory));
   for (const file of files) {
