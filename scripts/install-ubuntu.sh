@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# 功能說明：在 Ubuntu 或 Debian 系統以一行指令安裝 BlockPilotMC v1.0.2。
+# 功能說明：在 Ubuntu 或 Debian 系統以一行指令安裝 BlockPilotMC v1.0.4。
 # 使用方式：curl -fsSL <raw-url>/scripts/install-ubuntu.sh | sudo bash
 
 set -Eeuo pipefail
 
 REPOSITORY="${BLOCKPILOT_REPOSITORY:-https://github.com/BlockPilotDev/BlockPilotMC.git}"
-REF="${BLOCKPILOT_REF:-v1.0.2}"
+REF="${BLOCKPILOT_REF:-v1.0.4}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

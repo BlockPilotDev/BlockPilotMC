@@ -14,6 +14,43 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const appSource = fs.readFileSync(path.join(root, 'apps/web/src/App.tsx'), 'utf8');
 const i18nSource = fs.readFileSync(path.join(root, 'apps/web/src/i18n.ts'), 'utf8');
 
+
+/**
+ * TypeScript 允許物件常值重複鍵，但 tsc 會以 TS1117 阻止正式建置。
+ * 逐一檢查 i18n.ts 中每個物件常值，避免新增翻譯時與既有鍵重複。
+ */
+const i18nAst = ts.createSourceFile('i18n.ts', i18nSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+const duplicateDictionaryKeys = [];
+function inspectObjectLiteral(node) {
+  if (ts.isObjectLiteralExpression(node)) {
+    const seen = new Map();
+    for (const property of node.properties) {
+      if (!ts.isPropertyAssignment(property)) continue;
+      const name = property.name;
+      let key = null;
+      if (ts.isStringLiteral(name) || ts.isNumericLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
+        key = name.text;
+      } else if (ts.isIdentifier(name)) {
+        key = name.text;
+      }
+      if (key === null) continue;
+      const line = i18nAst.getLineAndCharacterOfPosition(name.getStart(i18nAst)).line + 1;
+      const previous = seen.get(key);
+      if (previous) duplicateDictionaryKeys.push({ key, firstLine: previous, duplicateLine: line });
+      else seen.set(key, line);
+    }
+  }
+  ts.forEachChild(node, inspectObjectLiteral);
+}
+inspectObjectLiteral(i18nAst);
+if (duplicateDictionaryKeys.length) {
+  console.error('[i18n] 發現重複的物件鍵，這會造成 TypeScript TS1117 建置失敗：');
+  for (const item of duplicateDictionaryKeys) {
+    console.error(`  - ${JSON.stringify(item.key)}：第 ${item.firstLine} 行與第 ${item.duplicateLine} 行`);
+  }
+  process.exitCode = 1;
+}
+
 // 擷取單引號、雙引號與模板字串中的中文內容；排除註解及僅供日誌分類使用的關鍵字。
 const stringPattern = /(['"`])((?:\\.|(?!\1)[^\r\n])*?)\1/g;
 const ignoredFragments = [

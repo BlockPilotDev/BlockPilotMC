@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+﻿# SPDX-License-Identifier: Apache-2.0
 # BlockPilot Minecraft Panel
 # 功能說明：此 PowerShell 腳本用於 Windows 診斷或維護。
 # 維護原則：具破壞性的指令與必要權限必須明確註解。

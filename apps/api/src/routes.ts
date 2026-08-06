@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { db, audit } from './db.js';
 import { config, projectRoot } from './config.js';
 import { processManager } from './process-manager.js';
+import { CONSOLE_ENCODINGS } from './console-encoding.js';
 import { backupResponse, backupStoragePath, createBackup, deleteBackup, getBackupRow, pruneScheduledWorldBackups, restoreBackup } from './backup-service.js';
 import { listFiles, readText, writeText } from './file-service.js';
 import {
@@ -31,14 +32,16 @@ import {
   readAdminPanelSettings, readBackgroundImage, readPublicPanelSettings, removeBackgroundImage,
   saveBackgroundImage, updateAppearanceSettings, updateNetworkSettings,
 } from './panel-settings.js';
+import { discordBridge, listDiscordIntegrations, revealDiscordSecret, updateDiscordIntegration } from './discord-bridge.js';
+import type { RuntimeDiscoveredCommand } from './discord-command-catalog.js';
 
 
 function panelVersion(): string {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8')) as { version?: string };
-    return manifest.version?.trim() || '1.0.2';
+    return manifest.version?.trim() || '1.0.4';
   } catch {
-    return '1.0.2';
+    return '1.0.4';
   }
 }
 
@@ -86,6 +89,8 @@ const instanceSchema = z.object({
   minecraftVersion: z.string().trim().max(40).nullable().optional(),
   autoStart: z.boolean().default(false),
   coreType: z.enum(['auto', 'vanilla', 'paper', 'purpur', 'fabric', 'folia', 'forge', 'neoforge', 'velocity', 'modded', 'custom']).optional().default('auto'),
+  inputEncoding: z.enum(CONSOLE_ENCODINGS).default('utf8'),
+  outputEncoding: z.enum(CONSOLE_ENCODINGS).default('utf8'),
 });
 
 
@@ -125,6 +130,93 @@ const unmanagedAddonToggleSchema = unmanagedAddonSchema.extend({ enabled: z.bool
 const accountPasswordSchema = z.string({ required_error: '請輸入密碼', invalid_type_error: '密碼格式不正確' })
   .min(8, '密碼至少需要 8 個字元')
   .max(128, '密碼最多只能有 128 個字元');
+
+const discordIntegrationSchema = z.object({
+  enabled: z.boolean().default(false),
+  webhookUrl: z.string().trim().max(500).optional(),
+  clearWebhook: z.boolean().default(false),
+  displayName: z.string().trim().min(1).max(80).default('BlockPilotMC'),
+  notifyServerStatus: z.boolean().default(true),
+  notifyPlayerJoinLeave: z.boolean().default(true),
+  notifyPlayerChat: z.boolean().default(true),
+  notifyWarnings: z.boolean().default(false),
+  botEnabled: z.boolean().default(false),
+  botToken: z.string().trim().max(250).optional(),
+  clearBotToken: z.boolean().default(false),
+  botGuildId: z.string().trim().max(32).default(''),
+  botChannelId: z.string().trim().max(32).default(''),
+  relayDiscordToMinecraft: z.boolean().default(false),
+  allowRemoteCommands: z.boolean().default(false),
+  commandPrefix: z.string().trim().min(1).max(12).default('!bp'),
+  allowedRoleIds: z.string().trim().max(1000).default(''),
+  allowedUserIds: z.string().trim().max(1000).default(''),
+  enabledCommands: z.array(z.string().trim().min(1).max(80).regex(/^(?:[a-z0-9_-]+|runtime:[a-z0-9_:.+-]+)$/i, 'Discord 指令鍵格式不正確')).max(500).default([]),
+  channelTopicEnabled: z.boolean().default(false),
+  channelTopicIntervalSeconds: z.coerce.number().int().refine((value) => [15, 30, 60].includes(value), '頻道主題更新間隔只能是 15、30 或 60 秒').default(30),
+});
+
+
+function cleanMinecraftHelpLine(value: string): string {
+  return value
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .replace(/§[0-9A-FK-OR]/gi, '')
+    .replace(/^\[[^\]]+\]\s*(?:\[[^\]]+\]\s*)*/, '')
+    .trim();
+}
+
+function parseMinecraftHelpCommands(lines: string[]): RuntimeDiscoveredCommand[] {
+  const found = new Map<string, RuntimeDiscoveredCommand>();
+  for (const raw of lines) {
+    if (raw.includes('[COMMAND]')) continue;
+    const line = cleanMinecraftHelpLine(raw);
+    const match = line.match(/(?:^|\s)\/([A-Za-z0-9_:.+-]{1,64})(?:\s+[^:：]{0,180})?(?:\s*[:：—-]\s*(.*))?$/);
+    if (!match) continue;
+    const command = match[1]!.toLowerCase();
+    if (command === 'help' || command === '?') continue;
+    const description = match[2]?.trim().slice(0, 240) || '由 Minecraft／插件／模組 help 清單偵測';
+    if (!found.has(command)) found.set(command, { command, description, source: 'runtime-help' });
+  }
+  return [...found.values()].sort((a, b) => a.command.localeCompare(b.command));
+}
+
+function minecraftHelpPageCount(lines: string[]): number {
+  const text = lines.map(cleanMinecraftHelpLine).join('\n');
+  const english = text.match(/(?:help\s+)?page\s+\d+\s+(?:of|\/)\s*(\d+)/i);
+  const localized = text.match(/第\s*\d+\s*[\/／]\s*(\d+)\s*頁/);
+  const value = Number(english?.[1] ?? localized?.[1] ?? 1);
+  return Number.isInteger(value) ? Math.max(1, Math.min(30, value)) : 1;
+}
+
+async function discoverMinecraftRuntimeCommands(instanceId: number): Promise<{ commands: RuntimeDiscoveredCommand[]; pages: number; running: boolean }> {
+  if (!processManager.isRunning(instanceId)) return { commands: [], pages: 0, running: false };
+  const allLines: string[] = [];
+  const collect = async (command: string) => processManager.commandAndCollect(
+    instanceId,
+    command,
+    (line) => !line.includes('[COMMAND]') && /\/[A-Za-z0-9_:.+-]+|help\s+page|第\s*\d+\s*[\/／]\s*\d+\s*頁/i.test(cleanMinecraftHelpLine(line)),
+    5500,
+    900,
+    250,
+  );
+
+  // Help output frequently contains placeholders such as <target> and <amount>.
+  // Temporarily suppress Discord console relay so these analysis lines cannot be
+  // mistaken for player chat and flood the configured Discord channel.
+  discordBridge.beginConsoleRelaySuppression(instanceId);
+  try {
+    const first = await collect('help');
+    allLines.push(...first);
+    const pages = minecraftHelpPageCount(first);
+    for (let page = 2; page <= pages; page += 1) {
+      const lines = await collect(`help ${page}`);
+      allLines.push(...lines);
+    }
+    return { commands: parseMinecraftHelpCommands(allLines), pages, running: true };
+  } finally {
+    // Keep a short grace period for servers that flush the final help lines late.
+    discordBridge.endConsoleRelaySuppression(instanceId, 1500);
+  }
+}
 
 /**
  * 登入失敗限制保存在記憶體中，不寫入密碼或其他敏感資料。
@@ -270,6 +362,7 @@ const auditQuerySchema = z.object({
 
 const instanceSelect = `SELECT id, name, directory, command, auto_start as autoStart,
   core_type as coreType, minecraft_version as minecraftVersion, memory_mb as memoryMb,
+  input_encoding as inputEncoding, output_encoding as outputEncoding,
   server_port as serverPort, auto_backup_enabled as autoBackupEnabled,
   auto_backup_interval_minutes as autoBackupIntervalMinutes, auto_backup_retention as autoBackupRetention,
   auto_backup_last_at_ms as autoBackupLastAtMs, created_at as createdAt, updated_at as updatedAt
@@ -447,9 +540,141 @@ export async function routes(app: FastifyInstance) {
     return settings;
   });
 
+  /** Normal Discord settings reads never return raw secrets. */
+  app.get('/api/discord', { preHandler: adminOnly }, async () => ({
+    version: '1.0.4',
+    direction: 'bidirectional',
+    integrations: listDiscordIntegrations(),
+  }));
+
+  app.post('/api/discord/:id/reveal-secret', { preHandler: adminOnly }, async (request, reply) => {
+    const id = Number((request.params as any).id);
+    if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ message: '伺服器 ID 格式不正確' });
+    const body = z.object({ field: z.enum(['webhookUrl', 'botToken']) }).parse(request.body);
+    try {
+      const value = revealDiscordSecret(id, body.field);
+      reply.header('Cache-Control', 'no-store, private, max-age=0');
+      reply.header('Pragma', 'no-cache');
+      audit(userId(request), 'discord.secret.reveal', 'instance', String(id), { field: body.field });
+      return { field: body.field, value };
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message || 'Discord 機密資料顯示失敗' });
+    }
+  });
+
+  app.put('/api/discord/:id', { preHandler: adminOnly }, async (request, reply) => {
+    const id = Number((request.params as any).id);
+    if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ message: '伺服器 ID 格式不正確' });
+    const body = discordIntegrationSchema.parse(request.body);
+    try {
+      updateDiscordIntegration(id, body);
+      await discordBridge.reloadBotConnections();
+      await discordBridge.refreshChannelTopic(id, true);
+      const settings = listDiscordIntegrations().find((entry) => entry.instanceId === id);
+      if (!settings) return reply.code(404).send({ message: '找不到伺服器實體' });
+      audit(userId(request), 'discord.update', 'instance', String(id), {
+        enabled: body.enabled,
+        webhookUpdated: Boolean(body.webhookUrl?.trim()),
+        webhookCleared: body.clearWebhook,
+        botEnabled: body.botEnabled,
+        botTokenUpdated: Boolean(body.botToken?.trim()),
+        botTokenCleared: body.clearBotToken,
+        botGuildId: body.botGuildId || null,
+        botChannelId: body.botChannelId || null,
+        relayDiscordToMinecraft: body.relayDiscordToMinecraft,
+        allowRemoteCommands: body.allowRemoteCommands,
+        commandPrefix: body.commandPrefix,
+        enabledCommands: body.enabledCommands,
+        channelTopicEnabled: body.channelTopicEnabled,
+        channelTopicIntervalSeconds: body.channelTopicIntervalSeconds,
+      });
+      return settings;
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message || 'Discord 設定儲存失敗' });
+    }
+  });
+
+  app.post('/api/discord/:id/test-webhook', { preHandler: adminOnly }, async (request, reply) => {
+    const id = Number((request.params as any).id);
+    if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ message: '伺服器 ID 格式不正確' });
+    try {
+      await discordBridge.test(id);
+      audit(userId(request), 'discord.test-webhook', 'instance', String(id));
+      return { ok: true };
+    } catch (error: any) {
+      return reply.code(502).send({ message: error.message || 'Discord Webhook 測試訊息傳送失敗' });
+    }
+  });
+
+  app.post('/api/discord/:id/test-bot', { preHandler: adminOnly }, async (request, reply) => {
+    const id = Number((request.params as any).id);
+    if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ message: '伺服器 ID 格式不正確' });
+    try {
+      await discordBridge.testBot(id);
+      audit(userId(request), 'discord.test-bot', 'instance', String(id));
+      return { ok: true };
+    } catch (error: any) {
+      return reply.code(502).send({ message: error.message || 'Discord Bot 測試訊息傳送失敗' });
+    }
+  });
+
+  app.post('/api/discord/:id/analyze-commands', { preHandler: adminOnly }, async (request, reply) => {
+    const id = Number((request.params as any).id);
+    if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ message: '伺服器 ID 格式不正確' });
+    const instance = db.prepare('SELECT id FROM instances WHERE id=?').get(id);
+    if (!instance) return reply.code(404).send({ message: '找不到伺服器實體' });
+    try {
+      const discovery = await discoverMinecraftRuntimeCommands(id);
+      if (discovery.running) {
+        db.prepare(`INSERT INTO discord_integrations (instance_id, detected_commands_json, command_analysis_at, updated_at)
+          VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+          ON CONFLICT(instance_id) DO UPDATE SET
+            detected_commands_json=excluded.detected_commands_json,
+            command_analysis_at=CURRENT_TIMESTAMP,
+            updated_at=CURRENT_TIMESTAMP`).run(id, JSON.stringify(discovery.commands));
+      }
+      const settings = listDiscordIntegrations().find((entry) => entry.instanceId === id);
+      if (!settings) return reply.code(404).send({ message: '找不到伺服器實體' });
+      audit(userId(request), 'discord.commands.analyze', 'instance', String(id), {
+        running: discovery.running,
+        helpPages: discovery.pages,
+        runtimeDetected: discovery.commands.length,
+        software: settings.commandAnalysis.software,
+        available: settings.commandAnalysis.commands.filter((entry) => entry.available).map((entry) => entry.key),
+      });
+      return settings;
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message || 'Minecraft 指令分析失敗' });
+    }
+  });
+
+  app.post('/api/discord/:id/tps', { preHandler: adminOnly }, async (request, reply) => {
+    const id = Number((request.params as any).id);
+    if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ message: '伺服器 ID 格式不正確' });
+    try {
+      const result = await discordBridge.queryTps(id);
+      audit(userId(request), 'discord.tps', 'instance', String(id), {
+        supported: result.supported,
+        software: result.software,
+        command: result.command,
+        currentTps: result.currentTps,
+        mspt: result.mspt,
+      });
+      return result;
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message || 'TPS 查詢失敗' });
+    }
+  });
+
+  app.post('/api/discord/reconnect', { preHandler: adminOnly }, async (request) => {
+    await discordBridge.reloadBotConnections();
+    audit(userId(request), 'discord.reconnect', 'discord', 'gateway');
+    return { ok: true };
+  });
+
   app.get('/api/health', async () => ({
     ok: true,
-    version: '1.0.2',
+    version: panelVersion(),
     uptimeSeconds: Math.floor(process.uptime()),
     time: new Date().toISOString(),
   }));
@@ -957,8 +1182,9 @@ export async function routes(app: FastifyInstance) {
       const minecraftVersion = body.minecraftVersion ?? detected?.minecraftVersion ?? null;
       const memoryMb = body.memoryMb ?? detected?.maxMemoryMb ?? null;
       const result = db.prepare(`INSERT INTO instances
-        (name, directory, command, auto_start, core_type, minecraft_version, memory_mb) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(body.name, directory, command, body.autoStart ? 1 : 0, coreType, minecraftVersion, memoryMb);
+        (name, directory, command, auto_start, core_type, minecraft_version, memory_mb, input_encoding, output_encoding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(body.name, directory, command, body.autoStart ? 1 : 0, coreType, minecraftVersion, memoryMb, body.inputEncoding, body.outputEncoding);
       audit(userId(request), 'instance.create', 'instance', String(result.lastInsertRowid), { ...body, command, coreType, minecraftVersion, memoryMb });
       return reply.code(201).send(instance(Number(result.lastInsertRowid)));
     } catch (error: any) {
@@ -994,8 +1220,8 @@ export async function routes(app: FastifyInstance) {
     const coreType = body.coreType === 'auto' ? detected?.coreType ?? row.coreType : body.coreType;
     const minecraftVersion = body.minecraftVersion ?? detected?.minecraftVersion ?? row.minecraftVersion ?? null;
     const memoryMb = body.memoryMb ?? detected?.maxMemoryMb ?? row.memoryMb ?? null;
-    db.prepare('UPDATE instances SET name=?, directory=?, command=?, auto_start=?, core_type=?, minecraft_version=?, memory_mb=?, updated_at=CURRENT_TIMESTAMP WHERE id=?')
-      .run(body.name, directory, command, body.autoStart ? 1 : 0, coreType, minecraftVersion, memoryMb, id);
+    db.prepare('UPDATE instances SET name=?, directory=?, command=?, auto_start=?, core_type=?, minecraft_version=?, memory_mb=?, input_encoding=?, output_encoding=?, updated_at=CURRENT_TIMESTAMP WHERE id=?')
+      .run(body.name, directory, command, body.autoStart ? 1 : 0, coreType, minecraftVersion, memoryMb, body.inputEncoding, body.outputEncoding, id);
     audit(userId(request), 'instance.update', 'instance', String(id), { ...body, command, coreType, minecraftVersion, memoryMb });
     return instance(id);
   });
@@ -1045,9 +1271,9 @@ export async function routes(app: FastifyInstance) {
       const row = instance(id);
       if (!row) return reply.code(404).send({ message: '找不到伺服器實體' });
       try {
-        if (action === 'start') processManager.start(id, row.directory, row.command);
+        if (action === 'start') processManager.start(id, row.directory, row.command, { inputEncoding: row.inputEncoding, outputEncoding: row.outputEncoding });
         if (action === 'stop') await processManager.stop(id);
-        if (action === 'restart') await processManager.restart(id, row.directory, row.command);
+        if (action === 'restart') await processManager.restart(id, row.directory, row.command, { inputEncoding: row.inputEncoding, outputEncoding: row.outputEncoding });
         audit(userId(request), `instance.${action}`, 'instance', String(id));
         return { ok: true, status: await processManager.status(id) };
       } catch (error: any) { return reply.code(409).send({ message: error.message }); }
@@ -1523,9 +1749,9 @@ export async function routes(app: FastifyInstance) {
   });
 
   app.addHook('onReady', async () => {
-    const rows = db.prepare('SELECT id, directory, command FROM instances WHERE auto_start=1').all() as any[];
+    const rows = db.prepare('SELECT id, directory, command, input_encoding AS inputEncoding, output_encoding AS outputEncoding FROM instances WHERE auto_start=1').all() as any[];
     for (const row of rows) {
-      try { processManager.start(row.id, row.directory, row.command); }
+      try { processManager.start(row.id, row.directory, row.command, { inputEncoding: row.inputEncoding, outputEncoding: row.outputEncoding }); }
       catch (error) { app.log.error(error); }
     }
   });

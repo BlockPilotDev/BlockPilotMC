@@ -5,13 +5,13 @@
  * 維護原則：新增畫面文字時必須同步加入繁中、簡中與英文翻譯。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AlertTriangle, Archive, Box, Check, ChevronLeft, ChevronRight, CircleStop, Command, Copy,
   Cpu, Download, FileText, Gauge, HardDrive, Info, LoaderCircle, LogOut, Moon,
   Palette, Play, Plus, RefreshCw, RotateCcw, Save, Server, Settings, ShieldCheck, Bell, XCircle, Clock, Eye, EyeOff, Languages, ChevronDown,
   SlidersHorizontal, Sun, Terminal, Trash2, Puzzle, Search, Package, Wifi, Power, PowerOff, ArrowUpCircle, ArrowDownCircle, Users, KeyRound, UserPlus, X, Upload, Link2,
-  Github, MessageCircle, Image as ImageIcon, Network,
+  Github, MessageCircle, Image as ImageIcon, Network, Send,
 } from 'lucide-react';
 import { api, auth, downloadFile, rememberedCredentials, wsUrl, type AuthSessionInfo } from './api';
 import { PROJECT_LINKS } from './project-links';
@@ -21,16 +21,27 @@ import {
 } from './i18n';
 import type {
   AddonSearchResponse, AddonSearchResult, AddonUpdate, AddonVersionsResponse, CrossplayInstallResponse, InstalledAddonResponse,
-  AdminPanelSettings, ArchiveImportInfo, AuditResponse, BackupPolicy, BackupRecord, DashboardResponse, DirectoryStatus, FileItem, Instance, LaunchDetection, MetricPoint, ModpackProvider, ModpackProviderStatus, ModpackSearchResponse, ModpackSearchResult, ModpackVersion, PropertyCategory, PropertyDefinition, PublicPanelSettings, ServerPropertiesResponse, ServerSoftware, SoftwareCatalog, SystemDiagnostics, UserAccount,
+  AdminPanelSettings, ArchiveImportInfo, AuditResponse, ConsoleEncoding, DiscordCommandKey, DiscordIntegrationSettings, DiscordSecretRevealResponse, DiscordTpsResult, DiscordIntegrationResponse, BackupPolicy, BackupRecord, DashboardResponse, DirectoryStatus, FileItem, Instance, LaunchDetection, MetricPoint, ModpackProvider, ModpackProviderStatus, ModpackSearchResponse, ModpackSearchResult, ModpackVersion, PropertyCategory, PropertyDefinition, PublicPanelSettings, ServerPropertiesResponse, ServerSoftware, SoftwareCatalog, SystemDiagnostics, UserAccount,
 } from './types';
 
-type View = 'dashboard' | 'servers' | 'instance' | 'backups' | 'users' | 'audit' | 'settings' | 'about';
+type View = 'dashboard' | 'servers' | 'instance' | 'backups' | 'users' | 'audit' | 'settings' | 'discord' | 'about';
 type Theme = 'dark' | 'light';
 type CreateMode = 'install' | 'modpack' | 'existing';
 type NoticeKind = 'success' | 'warning' | 'error' | 'info';
 type ConsoleColor = 'colorful' | 'classic' | 'green' | 'amber' | 'blue' | 'white';
 type NoticeItem = { id: number; message: string; kind: NoticeKind; createdAt: number };
 type Notify = (message: string, kind?: NoticeKind) => void;
+
+const CONSOLE_ENCODING_OPTIONS: Array<{ value: ConsoleEncoding; label: string }> = [
+  { value: 'utf8', label: 'UTF-8' },
+  { value: 'utf16', label: 'UTF-16' },
+  { value: 'gbk', label: 'GBK' },
+  { value: 'gb2312', label: 'GB2312' },
+  { value: 'gb18030', label: 'GB18030' },
+  { value: 'big5', label: 'BIG5' },
+  { value: 'big5hkscs', label: 'BIG5-HKSCS' },
+  { value: 'shift_jis', label: 'Shift_JIS' },
+];
 
 const DEFAULT_PUBLIC_SETTINGS: PublicPanelSettings = {
   loginTitle: 'Minecraft 伺服器管理中心',
@@ -488,7 +499,7 @@ export function App() {
           <div className="brand-mark" aria-hidden="true"><span>BP</span></div>
           <div className="brand-copy"><strong>BlockPilot</strong><span>SERVER CONTROL</span><small>MINECRAFT SERVER PANEL</small></div>
         </div>
-        <div className="nav-kicker"><span>SERVER MODULES</span><b>07</b></div>
+        <div className="nav-kicker"><span>SERVER MODULES</span><b>08</b></div>
         <nav>
           <button type="button" className={view === 'dashboard' ? 'active' : ''} aria-current={view === 'dashboard' ? 'page' : undefined} onClick={() => setView('dashboard')}><span className="nav-index">01</span><Gauge /><span className="nav-label">總覽</span></button>
           <button type="button" className={view === 'servers' ? 'active' : ''} aria-current={view === 'servers' ? 'page' : undefined} onClick={openServers}><span className="nav-index">02</span><Server /><span className="nav-label">我的伺服器</span></button>
@@ -496,12 +507,13 @@ export function App() {
           <button type="button" className={view === 'users' ? 'active' : ''} aria-current={view === 'users' ? 'page' : undefined} onClick={() => setView('users')}><span className="nav-index">04</span><Users /><span className="nav-label">帳號管理</span></button>
           <button type="button" className={view === 'audit' ? 'active' : ''} aria-current={view === 'audit' ? 'page' : undefined} onClick={() => setView('audit')}><span className="nav-index">05</span><ShieldCheck /><span className="nav-label">稽核紀錄</span></button>
           <button type="button" className={view === 'settings' ? 'active' : ''} aria-current={view === 'settings' ? 'page' : undefined} onClick={() => setView('settings')}><span className="nav-index">06</span><Settings /><span className="nav-label">設定</span></button>
-          <button type="button" className={view === 'about' ? 'active' : ''} aria-current={view === 'about' ? 'page' : undefined} onClick={() => setView('about')}><span className="nav-index">07</span><Info /><span className="nav-label">關於</span></button>
+          <button type="button" className={view === 'discord' ? 'active' : ''} aria-current={view === 'discord' ? 'page' : undefined} onClick={() => setView('discord')}><span className="nav-index">07</span><MessageCircle /><span className="nav-label">Discord 整合</span></button>
+          <button type="button" className={view === 'about' ? 'active' : ''} aria-current={view === 'about' ? 'page' : undefined} onClick={() => setView('about')}><span className="nav-index">08</span><Info /><span className="nav-label">關於</span></button>
         </nav>
         {/* 側欄狀態銘牌只呈現本機面板狀態，不額外呼叫 API，避免增加輪詢負擔。 */}
         <div className="sidebar-system" aria-label="BlockPilot status">
           <div className="sidebar-system-line"><i className="square-led" />PANEL ONLINE</div>
-          <div className="sidebar-system-meta"><span>LOCAL API</span><b>v1.0.2</b></div>
+          <div className="sidebar-system-meta"><span>PANEL VERSION</span><b>v1.0.4</b></div>
         </div>
         <div className="sidebar-bottom"><LanguageSwitcher /><button type="button" onClick={() => void endSession()}><LogOut />登出</button></div>
       </aside>
@@ -529,6 +541,7 @@ export function App() {
         {view === 'users' && <UserManagement notify={pushNotice} />}
         {view === 'audit' && <Audit />}
         {view === 'settings' && <SettingsPage theme={theme} setTheme={setTheme} onPublicSettingsChange={setPanelSettings} notify={pushNotice} />}
+        {view === 'discord' && <DiscordTvPage notify={pushNotice} />}
         {view === 'about' && <AboutPage />}
       </main>
     </div>
@@ -852,6 +865,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
   const [installProgress, setInstallProgress] = useState(0);
   const [error, setError] = useState('');
   const [directoryEdited, setDirectoryEdited] = useState(false);
+  const [installNameEdited, setInstallNameEdited] = useState(false);
   const [install, setInstall] = useState({
     name: '', directory: '', version: '', minMemoryMb: 1024, maxMemoryMb: 4096,
     serverPort: 25565, maxPlayers: 20, motd: 'A BlockPilot Minecraft Server',
@@ -969,7 +983,8 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
     : diagnostics?.java[0];
   const javaReady = Boolean(bestJava && selectedVersion);
 
-  const changeInstallName = (name: string) => {
+  const changeInstallName = (name: string, markEdited = true) => {
+    if (markEdited) setInstallNameEdited(true);
     setInstall((current) => ({
       ...current,
       name,
@@ -1073,7 +1088,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
     setModpackVersionId('');
     setModpackVersionLoading(true);
     setError('');
-    if (!install.name.trim()) changeInstallName(pack.title);
+    if (!installNameEdited) changeInstallName(pack.title, false);
     try {
       const result = await api<{ projectId: string; versions: ModpackVersion[] }>(`/api/modpacks/${encodeURIComponent(pack.projectId)}/versions?provider=${encodeURIComponent(pack.provider)}`);
       setModpackVersions(result.versions);
@@ -1088,7 +1103,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
     setArchiveFallbackCore(info.loader && info.loader !== 'quilt' ? info.loader : 'auto');
     setArchiveMinecraftVersion(info.minecraftVersion ?? '');
     setArchiveLoaderVersion(info.loaderVersion ?? '');
-    if (!install.name.trim()) changeInstallName(info.packName);
+    if (!installNameEdited) changeInstallName(info.packName, false);
   };
 
   const selectArchiveFile = (file: File | null) => {
@@ -1371,7 +1386,7 @@ function InstancePage({ id, notify }: { id: number; notify: Notify }) {
     {tab === 'console' && <Console id={id} running={item.status.running} />}
     {tab === 'game' && <GameSettingsPanel id={id} running={item.status.running} notify={notify} reloadInstance={load} />}
     {tab === 'addons' && <AddonsPanel item={item} notify={notify} />}
-    {tab === 'files' && <Files id={id} />}
+    {tab === 'files' && <Files id={id} notify={notify} />}
     {tab === 'settings' && <InstanceSettings item={item} reload={load} notify={notify} />}
   </>;
 }
@@ -1631,6 +1646,7 @@ function Console({ id, running }: { id: number; running: boolean }) {
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   const [followLatest, setFollowLatest] = useState(true);
+  const [autoScroll, setAutoScroll] = useState(() => localStorage.getItem('blockpilot_console_autoscroll_v2') !== 'false');
   const [color, setColor] = useState<ConsoleColor>(() => {
     const saved = localStorage.getItem('blockpilot_console_color');
     return ['colorful', 'classic', 'green', 'amber', 'blue', 'white'].includes(saved ?? '') ? saved as ConsoleColor : 'colorful';
@@ -1639,9 +1655,19 @@ function Console({ id, running }: { id: number; running: boolean }) {
   const outputRef = useRef<HTMLDivElement | null>(null);
   const historyBufferRef = useRef<string[]>([]);
 
-  const scrollToLatest = (behavior: ScrollBehavior = 'smooth') => {
+  const scrollToLatest = (behavior: ScrollBehavior = 'auto') => {
+    const output = outputRef.current;
+    if (!output) return;
     setFollowLatest(true);
-    requestAnimationFrame(() => outputRef.current?.scrollTo({ top: outputRef.current.scrollHeight, behavior }));
+    output.scrollTo({ top: output.scrollHeight, behavior });
+    // Re-apply after layout so rapid WebSocket batches and wrapped lines cannot
+    // leave the viewport one frame behind the newest console entry.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const current = outputRef.current;
+        if (current) current.scrollTop = current.scrollHeight;
+      });
+    });
   };
 
   const scrollToBeginning = () => {
@@ -1707,21 +1733,30 @@ function Console({ id, running }: { id: number; running: boolean }) {
     };
   }, [id]);
 
-  useEffect(() => {
-    if (!followLatest) return;
-    requestAnimationFrame(() => outputRef.current?.scrollTo({ top: outputRef.current.scrollHeight }));
-  }, [lines, followLatest]);
+  useLayoutEffect(() => {
+    if (!autoScroll) return;
+    scrollToLatest('auto');
+  }, [lines.length, loadingHistory, autoScroll]);
 
   const handleConsoleScroll = () => {
     const output = outputRef.current;
     if (!output) return;
     const distanceFromBottom = output.scrollHeight - output.scrollTop - output.clientHeight;
     setFollowLatest(distanceFromBottom < 36);
+    // Scrolling the console never changes the auto-scroll preference. DOM growth,
+    // font rendering and programmatic scrolling can all emit scroll events; only
+    // the explicit Auto-scroll button may turn following on or off.
   };
 
   const changeColor = (value: ConsoleColor) => {
     setColor(value);
     localStorage.setItem('blockpilot_console_color', value);
+  };
+  const toggleAutoScroll = () => {
+    const next = !autoScroll;
+    setAutoScroll(next);
+    localStorage.setItem('blockpilot_console_autoscroll_v2', String(next));
+    if (next) requestAnimationFrame(() => scrollToLatest('auto'));
   };
   const send = (event: React.FormEvent) => {
     event.preventDefault();
@@ -1739,14 +1774,15 @@ function Console({ id, running }: { id: number; running: boolean }) {
       <div className="console-toolbar-options">
         <div className="console-history-actions">
           <button type="button" className="console-jump-button" disabled={!lines.length} onClick={scrollToBeginning}><ArrowUpCircle />回到開頭</button>
-          <button type="button" className={`console-jump-button ${followLatest ? 'active' : ''}`} disabled={!lines.length} onClick={() => scrollToLatest()}><ArrowDownCircle />{followLatest ? '跟隨最新' : '回到最新'}</button>
+          <button type="button" className={`console-jump-button ${autoScroll ? 'active' : ''}`} onClick={toggleAutoScroll}><RefreshCw />自動捲動：{autoScroll ? '開' : '關'}</button>
+          <button type="button" className={`console-jump-button ${followLatest ? 'active' : ''}`} disabled={!lines.length} onClick={() => scrollToLatest()}><ArrowDownCircle />回到最新</button>
         </div>
         <label>字體顏色<select value={color} onChange={(event) => changeColor(event.target.value as ConsoleColor)}><option value="colorful">彩色（依訊息類型）</option><option value="classic">經典淡綠</option><option value="green">終端綠</option><option value="amber">琥珀黃</option><option value="blue">冰藍</option><option value="white">純白</option></select></label>
         {/* A semantic state class gives connected and connecting messages distinct, accessible colors. */}
         <small className={`console-connection ${connected ? 'is-connected' : 'is-connecting'}`}>{connected ? (running ? 'WebSocket 已連線' : '已連線，可瀏覽上次完整紀錄') : '主控台連線中…'}</small>
       </div>
     </div>
-    <div className="console-session-strip"><span>{sessionLabel}</span>{!followLatest && <b>已暫停自動捲動，可安心查看較早紀錄</b>}</div>
+    <div className="console-session-strip"><span>{sessionLabel}</span>{!autoScroll && <b>自動捲動已關閉，可安心查看較早紀錄</b>}</div>
     <div className="console-output" ref={outputRef} onScroll={handleConsoleScroll}>
       {lines.map((line, index) => <div className={`console-line tone-${consoleLineTone(line)}`} key={index}>{line}</div>)}
       {loadingHistory && <span className="console-muted">正在載入本次啟動的完整主控台紀錄…</span>}
@@ -1874,7 +1910,7 @@ function PropertyField({ definition, value, present, dirty, onChange }: { defini
   </label>;
 }
 
-function Files({ id }: { id: number }) {
+function Files({ id, notify }: { id: number; notify: Notify }) {
   const [currentPath, setCurrentPath] = useState('.');
   const [items, setItems] = useState<FileItem[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
@@ -1910,6 +1946,7 @@ function Files({ id }: { id: number }) {
       setOriginalContent(content);
       setEditing(null);
       await load();
+      notify('檔案內容已儲存');
     } catch (reason: any) { setError(reason.message); }
     finally { setSaving(false); }
   };
@@ -1919,7 +1956,7 @@ function Files({ id }: { id: number }) {
 function InstanceSettings({ item, reload, notify }: { item: Instance; reload: () => void; notify: Notify }) {
   const initialMinMemory = commandMemoryMb(item.command, 'Xms', Math.min(1024, item.memoryMb ?? 4096));
   const initialMaxMemory = commandMemoryMb(item.command, 'Xmx', item.memoryMb ?? 4096);
-  const [form, setForm] = useState({ name: item.name, directory: item.directory, command: item.command, autoStart: Boolean(item.autoStart), coreType: item.coreType || 'auto', minecraftVersion: item.minecraftVersion ?? null, memoryMb: initialMaxMemory });
+  const [form, setForm] = useState({ name: item.name, directory: item.directory, command: item.command, autoStart: Boolean(item.autoStart), coreType: item.coreType || 'auto', minecraftVersion: item.minecraftVersion ?? null, memoryMb: initialMaxMemory, inputEncoding: item.inputEncoding ?? 'utf8' as ConsoleEncoding, outputEncoding: item.outputEncoding ?? 'utf8' as ConsoleEncoding });
   const [launchMinMemoryMb, setLaunchMinMemoryMb] = useState(initialMinMemory);
   const [launchMaxMemoryMb, setLaunchMaxMemoryMb] = useState(initialMaxMemory);
   const [launchDetection, setLaunchDetection] = useState<LaunchDetection | null>(null);
@@ -1929,7 +1966,7 @@ function InstanceSettings({ item, reload, notify }: { item: Instance; reload: ()
   useEffect(() => {
     const minMemory = commandMemoryMb(item.command, 'Xms', Math.min(1024, item.memoryMb ?? 4096));
     const maxMemory = commandMemoryMb(item.command, 'Xmx', item.memoryMb ?? 4096);
-    setForm({ name: item.name, directory: item.directory, command: item.command, autoStart: Boolean(item.autoStart), coreType: item.coreType || 'auto', minecraftVersion: item.minecraftVersion ?? null, memoryMb: maxMemory });
+    setForm({ name: item.name, directory: item.directory, command: item.command, autoStart: Boolean(item.autoStart), coreType: item.coreType || 'auto', minecraftVersion: item.minecraftVersion ?? null, memoryMb: maxMemory, inputEncoding: item.inputEncoding ?? 'utf8', outputEncoding: item.outputEncoding ?? 'utf8' });
     setLaunchMinMemoryMb(minMemory); setLaunchMaxMemoryMb(maxMemory); setLaunchDetection(null);
     api<BackupPolicy>(`/api/instances/${item.id}/backup-policy`).then(setPolicy).catch((reason) => notify(reason.message, 'error'));
   }, [item.id]);
@@ -1976,14 +2013,14 @@ function InstanceSettings({ item, reload, notify }: { item: Instance; reload: ()
       });
       const refreshed = await api<BackupPolicy>(`/api/instances/${item.id}/backup-policy`);
       setPolicy(refreshed);
-      notify(policy.enabled ? '定時世界備份已啟用' : '定時世界備份已停用');
+      notify(policy.enabled ? '備份排程已儲存並啟用' : '備份排程已儲存並停用');
       reload();
     } catch (reason: any) { notify(reason.message, 'error'); }
     finally { setSavingPolicy(false); }
   };
 
   return <div className="settings-stack">
-    <div className="settings-card"><h2>實體設定</h2><label>名稱<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label>資料夾<input value={form.directory} onChange={(event) => { setForm({ ...form, directory: event.target.value }); setLaunchDetection(null); }} /></label><label>核心類型<select value={form.coreType} onChange={(event) => { setForm({ ...form, coreType: event.target.value }); setLaunchDetection(null); }}><option value="auto">保留目前／自動偵測</option><option value="vanilla">Vanilla</option><option value="paper">Paper</option><option value="purpur">Purpur</option><option value="fabric">Fabric</option><option value="folia">Folia</option><option value="forge">Forge</option><option value="neoforge">NeoForge</option><option value="velocity">Velocity</option><option value="modded">其他模組服</option><option value="custom">自訂核心</option></select></label><div className="form-grid two"><label>最小 RAM（MB）<input type="number" min="256" step="256" value={launchMinMemoryMb} onChange={(event) => setLaunchMinMemoryMb(Number(event.target.value))} /></label><label>最大 RAM（MB）<input type="number" min="512" step="256" value={launchMaxMemoryMb} onChange={(event) => setLaunchMaxMemoryMb(Number(event.target.value))} /></label></div><div className="command-generator-head"><div><strong>啟動指令</strong><small>依資料夾中的 JAR、Forge／NeoForge arguments file 或啟動腳本重新生成。</small></div><button type="button" className="ghost inline" onClick={detectLaunch} disabled={detectingLaunch || item.status.running}><RefreshCw className={detectingLaunch ? 'spin' : ''} />{detectingLaunch ? '偵測中…' : '自動偵測生成'}</button></div><label><textarea rows={4} value={form.command} onChange={(event) => setForm({ ...form, command: event.target.value })} /></label>{item.status.running && <div className="info-box"><Info />請先停止伺服器，才能重新生成及儲存啟動指令。</div>}{launchDetection && <div className={`launch-detection ${launchDetection.confidence}`}><div><strong>{coreLabel(launchDetection.coreType)} · {launchDetection.entrypoint}</strong><small>{confidenceLabel(launchDetection.confidence)} · Java {launchDetection.java.major}{launchDetection.minecraftVersion ? ` · Minecraft ${launchDetection.minecraftVersion}` : ''}</small></div>{launchDetection.evidence.map((entry) => <span key={entry}>{entry}</span>)}{launchDetection.warnings.map((entry) => <span className="warning-text" key={entry}>{entry}</span>)}{launchDetection.alternatives.length > 0 && <details><summary>其他候選啟動方式</summary>{launchDetection.alternatives.map((alternative) => <button type="button" className="launch-alternative" key={`${alternative.entrypoint}-${alternative.command}`} onClick={() => setForm({ ...form, command: alternative.command, coreType: alternative.coreType })}><b>{coreLabel(alternative.coreType)}</b><code>{alternative.command}</code></button>)}</details>}</div>}<label className="checkbox"><input type="checkbox" checked={form.autoStart} onChange={(event) => setForm({ ...form, autoStart: event.target.checked })} />面板啟動時自動開服</label><div className="actions"><button className="ghost" onClick={() => backup('worlds')}><Archive />立即備份地圖</button><button className="ghost" onClick={() => backup('complete')}><Archive />完整備份</button><button className="primary inline" onClick={save}><Save />儲存設定</button></div></div>
+    <div className="settings-card"><h2>實體設定</h2><label>名稱<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label>資料夾<input value={form.directory} onChange={(event) => { setForm({ ...form, directory: event.target.value }); setLaunchDetection(null); }} /></label><label>核心類型<select value={form.coreType} onChange={(event) => { setForm({ ...form, coreType: event.target.value }); setLaunchDetection(null); }}><option value="auto">保留目前／自動偵測</option><option value="vanilla">Vanilla</option><option value="paper">Paper</option><option value="purpur">Purpur</option><option value="fabric">Fabric</option><option value="folia">Folia</option><option value="forge">Forge</option><option value="neoforge">NeoForge</option><option value="velocity">Velocity</option><option value="modded">其他模組服</option><option value="custom">自訂核心</option></select></label><div className="form-grid two"><label>最小 RAM（MB）<input type="number" min="256" step="256" value={launchMinMemoryMb} onChange={(event) => setLaunchMinMemoryMb(Number(event.target.value))} /></label><label>最大 RAM（MB）<input type="number" min="512" step="256" value={launchMaxMemoryMb} onChange={(event) => setLaunchMaxMemoryMb(Number(event.target.value))} /></label></div><div className="form-grid two console-encoding-grid"><label>輸出編碼<select value={form.outputEncoding} onChange={(event) => setForm({ ...form, outputEncoding: event.target.value as ConsoleEncoding })}>{CONSOLE_ENCODING_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><small>解碼 Minecraft 的 stdout／stderr；主控台歷史紀錄仍統一保存為 UTF-8。</small></label><label>輸入編碼<select value={form.inputEncoding} onChange={(event) => setForm({ ...form, inputEncoding: event.target.value as ConsoleEncoding })}>{CONSOLE_ENCODING_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><small>用於面板、Discord 與停止指令寫入 Minecraft stdin。</small></label></div>{form.inputEncoding !== form.outputEncoding && <div className="info-box warning"><AlertTriangle />輸入與輸出編碼不同。這是允許的，但大多數 Minecraft 伺服器應使用相同編碼；設定錯誤可能出現亂碼或指令字元被拒絕。</div>}{form.command.match(/-D(?:file|sun\.(?:stdin|stdout|stderr))\.encoding=/i) && <div className="info-box warning"><AlertTriangle />啟動指令已包含 JVM 編碼參數，可能覆蓋此處設定；請確認兩者一致，或移除指令中的 -Dfile.encoding／-Dsun.*.encoding。</div>}<div className="info-box"><Info />UTF-16 在主控台管線中採 UTF-16LE（不重複寫入 BOM）。非 UTF-8 選項只負責面板與程序管線轉碼，模組包或啟動器本身也必須使用相同編碼；修改後需重新啟動伺服器。</div><div className="command-generator-head"><div><strong>啟動指令</strong><small>依資料夾中的 JAR、Forge／NeoForge arguments file 或啟動腳本重新生成。</small></div><button type="button" className="ghost inline" onClick={detectLaunch} disabled={detectingLaunch || item.status.running}><RefreshCw className={detectingLaunch ? 'spin' : ''} />{detectingLaunch ? '偵測中…' : '自動偵測生成'}</button></div><label><textarea rows={4} value={form.command} onChange={(event) => setForm({ ...form, command: event.target.value })} /></label>{item.status.running && <div className="info-box"><Info />請先停止伺服器，才能重新生成及儲存啟動指令。</div>}{launchDetection && <div className={`launch-detection ${launchDetection.confidence}`}><div><strong>{coreLabel(launchDetection.coreType)} · {launchDetection.entrypoint}</strong><small>{confidenceLabel(launchDetection.confidence)} · Java {launchDetection.java.major}{launchDetection.minecraftVersion ? ` · Minecraft ${launchDetection.minecraftVersion}` : ''}</small></div>{launchDetection.evidence.map((entry) => <span key={entry}>{entry}</span>)}{launchDetection.warnings.map((entry) => <span className="warning-text" key={entry}>{entry}</span>)}{launchDetection.alternatives.length > 0 && <details><summary>其他候選啟動方式</summary>{launchDetection.alternatives.map((alternative) => <button type="button" className="launch-alternative" key={`${alternative.entrypoint}-${alternative.command}`} onClick={() => setForm({ ...form, command: alternative.command, coreType: alternative.coreType })}><b>{coreLabel(alternative.coreType)}</b><code>{alternative.command}</code></button>)}</details>}</div>}<label className="checkbox"><input type="checkbox" checked={form.autoStart} onChange={(event) => setForm({ ...form, autoStart: event.target.checked })} />面板啟動時自動開服</label><div className="actions"><button className="ghost" onClick={() => backup('worlds')}><Archive />立即備份地圖</button><button className="ghost" onClick={() => backup('complete')}><Archive />完整備份</button><button className="primary inline" onClick={save}><Save />儲存設定</button></div></div>
     <div className="settings-card backup-policy-card"><div className="settings-title"><div><h2>定時世界備份</h2><p>只在 Minecraft Java 伺服器運行時，先執行 save-all flush，再壓縮世界資料夾。</p></div><Archive /></div>
       {!policy ? <div className="loading-inline"><LoaderCircle className="spin" />讀取備份排程…</div> : <>
         <label className="backup-policy-toggle"><input type="checkbox" checked={policy.enabled} onChange={(event) => setPolicy({ ...policy, enabled: event.target.checked })} /><span><strong>啟用運行中自動備份地圖</strong><small>伺服器停止時會略過，不會為了備份自動開服。</small></span></label>
@@ -1993,6 +2030,373 @@ function InstanceSettings({ item, reload, notify }: { item: Instance; reload: ()
       </>}
     </div>
   </div>;
+}
+
+const DISCORD_SECRET_MASK = '••••••••••••••••';
+
+type DiscordDraft = DiscordIntegrationSettings & {
+  webhookUrl: string;
+  webhookDirty: boolean;
+  clearWebhook: boolean;
+  showWebhook: boolean;
+  botToken: string;
+  botTokenDirty: boolean;
+  clearBotToken: boolean;
+  showBotToken: boolean;
+};
+
+/** Discord integration page for Webhook notifications, bidirectional chat, and restricted remote commands. */
+function DiscordTvPage({ notify }: { notify: Notify }) {
+  const [rows, setRows] = useState<DiscordDraft[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [savingId, setSavingId] = useState<number | null>(null);
+  const [testingWebhookId, setTestingWebhookId] = useState<number | null>(null);
+  const [testingBotId, setTestingBotId] = useState<number | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [checkingTpsId, setCheckingTpsId] = useState<number | null>(null);
+  const [analyzingCommandsId, setAnalyzingCommandsId] = useState<number | null>(null);
+  const [revealingSecretKey, setRevealingSecretKey] = useState<string | null>(null);
+  const [tpsResults, setTpsResults] = useState<Record<number, DiscordTpsResult>>({});
+  const [expandedInstanceIds, setExpandedInstanceIds] = useState<Set<number>>(() => new Set());
+
+  const toDraft = (entry: DiscordIntegrationSettings): DiscordDraft => ({
+    ...entry,
+    // Normal settings reads only return a fixed mask. The eye button performs an explicit,
+    // administrator-only reveal request and keeps the plaintext in browser memory for this page.
+    webhookUrl: entry.configured ? DISCORD_SECRET_MASK : '',
+    webhookDirty: false,
+    clearWebhook: false,
+    showWebhook: false,
+    botToken: entry.botConfigured ? DISCORD_SECRET_MASK : '',
+    botTokenDirty: false,
+    clearBotToken: false,
+    showBotToken: false,
+  });
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const result = await api<DiscordIntegrationResponse>('/api/discord');
+      setRows(result.integrations.map(toDraft));
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setLoading(false); }
+  };
+
+  useEffect(() => { void load(); }, []);
+
+  const updateRow = (id: number, patch: Partial<DiscordDraft>) => {
+    setRows((current) => current.map((row) => row.instanceId === id ? { ...row, ...patch } : row));
+  };
+
+  const toggleDiscordSecret = async (draft: DiscordDraft, field: 'webhookUrl' | 'botToken') => {
+    const isWebhook = field === 'webhookUrl';
+    const showKey = isWebhook ? 'showWebhook' : 'showBotToken';
+    const isShown = isWebhook ? draft.showWebhook : draft.showBotToken;
+    const currentValue = isWebhook ? draft.webhookUrl : draft.botToken;
+    const isConfigured = isWebhook ? draft.configured : draft.botConfigured;
+    const pendingClear = isWebhook ? draft.clearWebhook : draft.clearBotToken;
+
+    if (isShown) {
+      updateRow(draft.instanceId, { [showKey]: false } as Partial<DiscordDraft>);
+      return;
+    }
+
+    // Unsaved or already-revealed text can be shown locally without another API request.
+    if (currentValue !== DISCORD_SECRET_MASK || !isConfigured || pendingClear) {
+      updateRow(draft.instanceId, { [showKey]: true } as Partial<DiscordDraft>);
+      return;
+    }
+
+    const requestKey = `${draft.instanceId}:${field}`;
+    setRevealingSecretKey(requestKey);
+    try {
+      const result = await api<DiscordSecretRevealResponse>(`/api/discord/${draft.instanceId}/reveal-secret`, {
+        method: 'POST',
+        body: JSON.stringify({ field }),
+      });
+      if (result.field !== field || !result.value) throw new Error('Discord 機密資料回應格式不正確');
+      updateRow(draft.instanceId, isWebhook
+        ? { webhookUrl: result.value, webhookDirty: false, showWebhook: true }
+        : { botToken: result.value, botTokenDirty: false, showBotToken: true });
+    } catch (reason: any) {
+      notify(reason.message || 'Discord 機密資料顯示失敗', 'error');
+    } finally {
+      setRevealingSecretKey(null);
+    }
+  };
+
+  const saveRow = async (draft: DiscordDraft, silent = false): Promise<DiscordDraft | null> => {
+    setSavingId(draft.instanceId);
+    try {
+      const result = await api<DiscordIntegrationSettings>(`/api/discord/${draft.instanceId}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: draft.enabled,
+          webhookUrl: draft.webhookDirty ? draft.webhookUrl.trim() || undefined : undefined,
+          clearWebhook: draft.clearWebhook,
+          displayName: draft.displayName,
+          notifyServerStatus: draft.notifyServerStatus,
+          notifyPlayerJoinLeave: draft.notifyPlayerJoinLeave,
+          notifyPlayerChat: draft.notifyPlayerChat,
+          notifyWarnings: draft.notifyWarnings,
+          botEnabled: draft.botEnabled,
+          botToken: draft.botTokenDirty ? draft.botToken.trim() || undefined : undefined,
+          clearBotToken: draft.clearBotToken,
+          botGuildId: draft.botGuildId,
+          botChannelId: draft.botChannelId,
+          relayDiscordToMinecraft: draft.relayDiscordToMinecraft,
+          allowRemoteCommands: draft.allowRemoteCommands,
+          commandPrefix: draft.commandPrefix,
+          allowedRoleIds: draft.allowedRoleIds,
+          allowedUserIds: draft.allowedUserIds,
+          enabledCommands: draft.enabledCommands,
+          channelTopicEnabled: draft.channelTopicEnabled,
+          channelTopicIntervalSeconds: draft.channelTopicIntervalSeconds,
+        }),
+      });
+      const next = toDraft(result);
+      setRows((current) => current.map((row) => row.instanceId === draft.instanceId ? next : row));
+      if (!silent) notify(`「${result.instanceName}」Discord 設定已儲存`);
+      return next;
+    } catch (reason: any) {
+      notify(reason.message, 'error');
+      return null;
+    } finally { setSavingId(null); }
+  };
+
+  const testWebhook = async (draft: DiscordDraft) => {
+    setTestingWebhookId(draft.instanceId);
+    try {
+      const target = await saveRow(draft, true);
+      if (!target) return;
+      if (!target.configured) return notify('請先填入並儲存 Discord Webhook URL', 'warning');
+      await api<{ ok: true }>(`/api/discord/${draft.instanceId}/test-webhook`, { method: 'POST' });
+      notify(`「${draft.instanceName}」Discord Webhook 測試訊息已送出`);
+      await load();
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setTestingWebhookId(null); }
+  };
+
+  const testBot = async (draft: DiscordDraft) => {
+    setTestingBotId(draft.instanceId);
+    try {
+      const target = await saveRow(draft, true);
+      if (!target) return;
+      if (!target.botConfigured) return notify('請先填入並儲存 Discord Bot Token', 'warning');
+      if (!target.botChannelId) return notify('請先填入 Discord 頻道 ID', 'warning');
+      await api<{ ok: true }>(`/api/discord/${draft.instanceId}/test-bot`, { method: 'POST' });
+      notify(`「${draft.instanceName}」Discord Bot 測試訊息已送出`);
+      await load();
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setTestingBotId(null); }
+  };
+
+  const checkTps = async (draft: DiscordDraft) => {
+    setCheckingTpsId(draft.instanceId);
+    try {
+      const result = await api<DiscordTpsResult>(`/api/discord/${draft.instanceId}/tps`, { method: 'POST' });
+      setTpsResults((current) => ({ ...current, [draft.instanceId]: result }));
+      if (!result.running) notify(`「${draft.instanceName}」目前未運行`, 'warning');
+      else if (!result.supported) notify(`「${draft.instanceName}」目前無可用的 TPS 指令`, 'warning');
+      else notify(`「${draft.instanceName}」TPS 查詢完成`);
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setCheckingTpsId(null); }
+  };
+
+  const analyzeCommands = async (draft: DiscordDraft) => {
+    setAnalyzingCommandsId(draft.instanceId);
+    try {
+      const result = await api<DiscordIntegrationSettings>(`/api/discord/${draft.instanceId}/analyze-commands`, { method: 'POST' });
+      const available = new Set(result.commandAnalysis.commands.filter((entry) => entry.available).map((entry) => entry.key));
+      const selected = draft.enabledCommands.filter((key) => available.has(key));
+      updateRow(draft.instanceId, {
+        commandAnalysis: result.commandAnalysis,
+        serverSoftware: result.serverSoftware,
+        serverSoftwareLabel: result.serverSoftwareLabel,
+        serverSoftwareDetectedBy: result.serverSoftwareDetectedBy,
+        tpsSupported: result.tpsSupported,
+        tpsCommand: result.tpsCommand,
+        enabledCommands: selected.length ? selected : result.enabledCommands,
+      });
+      const dynamicCount = result.commandAnalysis.commands.filter((entry) => entry.dynamic).length;
+      notify(dynamicCount ? `「${draft.instanceName}」已分析全部指令，包含 ${dynamicCount} 個模組／插件指令` : `「${draft.instanceName}」指令分析完成；開服後可再偵測模組／插件 help 指令`);
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setAnalyzingCommandsId(null); }
+  };
+
+  const toggleDiscordCommand = (draft: DiscordDraft, key: DiscordCommandKey, checked: boolean) => {
+    const next = checked
+      ? [...new Set([...draft.enabledCommands, key])]
+      : draft.enabledCommands.filter((entry) => entry !== key);
+    updateRow(draft.instanceId, { enabledCommands: next, ...(next.length ? {} : { allowRemoteCommands: false }) });
+  };
+
+  const applyRecommendedCommands = (draft: DiscordDraft) => {
+    updateRow(draft.instanceId, {
+      enabledCommands: draft.commandAnalysis.commands.filter((entry) => entry.available && entry.recommended).map((entry) => entry.key),
+    });
+  };
+
+  const reconnect = async () => {
+    setReconnecting(true);
+    try {
+      await api<{ ok: true }>('/api/discord/reconnect', { method: 'POST' });
+      notify('Discord Gateway 已重新連線');
+      window.setTimeout(() => void load(), 1800);
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setReconnecting(false); }
+  };
+
+  const toggleInstancePanel = (instanceId: number) => {
+    setExpandedInstanceIds((current) => {
+      const next = new Set(current);
+      if (next.has(instanceId)) next.delete(instanceId);
+      else next.add(instanceId);
+      return next;
+    });
+  };
+
+  const expandAllInstances = () => setExpandedInstanceIds(new Set(rows.map((row) => row.instanceId)));
+  const collapseAllInstances = () => setExpandedInstanceIds(new Set());
+
+  const botStateLabel = (row: DiscordDraft) => {
+    if (!row.botEnabled) return 'Bot 已停用';
+    if (row.botState === 'connected') return row.botUserTag ? `已連線：${row.botUserTag}` : 'Bot 已連線';
+    if (row.botState === 'connecting') return 'Bot 連線中';
+    if (row.botState === 'error') return 'Bot 連線錯誤';
+    return 'Bot 尚未連線';
+  };
+
+  if (loading) return <div className="dashboard-loading"><LoaderCircle className="spin" /><span>正在讀取 Discord 整合設定…</span></div>;
+
+  return <>
+    <header><div><span className="eyebrow">DISCORD INTEGRATION</span><h1>Discord 整合</h1><p>保留 Minecraft → Discord 通知，並新增 Discord → Minecraft 聊天與受限管理指令。</p></div><div className="actions"><button type="button" className="ghost inline" onClick={expandAllInstances}><ChevronDown />全部開啟</button><button type="button" className="ghost inline" onClick={collapseAllInstances}><ChevronRight />全部關閉</button><button type="button" className="ghost inline" disabled={reconnecting} onClick={() => void reconnect()}>{reconnecting ? <LoaderCircle className="spin" /> : <Wifi />}{reconnecting ? '重新連線中…' : '重新連線 Bot'}</button><button type="button" className="ghost inline" onClick={() => void load()}><RefreshCw />重新整理</button></div></header>
+
+    <section className="discord-banner">
+      <div className="discord-mark"><MessageCircle /></div>
+      <div><span>DISCORD INTEGRATION</span><h2>Discord Bot 雙向橋接</h2><p>Bot Token 只會加密保存在 API 後端。Discord → Minecraft 訊息會使用 tellraw 廣播；遠端管理指令必須通過使用者 ID 或身分組 ID 白名單。</p></div>
+    </section>
+
+    <div className="info-box discord-intent-note"><Info /><span><strong>Discord Developer Portal 必須啟用 Message Content Intent。</strong><br />Bot 在目標頻道至少需要 View Channel、Send Messages 權限；自動更新頻道主題還需要 Manage Channels。複製 ID 前，請先在 Discord 開啟開發者模式。</span></div>
+
+    {!rows.length && <div className="empty"><Server /><h3>尚未建立 Minecraft 伺服器</h3><p>先建立或匯入伺服器，才可為個別實體設定 Discord 頻道。</p></div>}
+
+    <div className="discord-grid">
+      {rows.map((row) => {
+        const webhookRevealKey = `${row.instanceId}:webhookUrl`;
+        const botRevealKey = `${row.instanceId}:botToken`;
+        const busy = savingId === row.instanceId || testingWebhookId === row.instanceId || testingBotId === row.instanceId;
+        const tpsResult = tpsResults[row.instanceId];
+        const botReadyClass = row.botState === 'connected' ? 'ready' : row.botState === 'error' ? 'error' : 'pending';
+        const expanded = expandedInstanceIds.has(row.instanceId);
+        return <section className={`settings-card discord-card ${expanded ? 'expanded' : 'collapsed'}`} key={row.instanceId}>
+          <div className="discord-card-head">
+            <div><span className="eyebrow">INSTANCE #{row.instanceId}</span><h2 data-i18n-skip>{row.instanceName}</h2><p>{expanded ? '設定已開啟，可編輯 Webhook、Bot 與指令。' : '設定已收合，避免多個伺服器同時展開造成畫面混亂。'}</p></div>
+            <div className="discord-instance-controls"><div className="discord-badges"><span className={row.configured && !row.clearWebhook ? 'ready' : 'pending'}>{row.clearWebhook ? '等待清除 Webhook' : row.configured ? 'Webhook 已設定' : '尚未設定 Webhook'}</span><span className={botReadyClass}>{botStateLabel(row)}</span><span>v1.0.4</span></div><button type="button" className="ghost inline discord-instance-toggle" aria-expanded={expanded} onClick={() => toggleInstancePanel(row.instanceId)}>{expanded ? <ChevronDown /> : <ChevronRight />}{expanded ? '關閉設定' : '開啟設定'}</button></div>
+          </div>
+
+          {expanded && <>
+          <div className="discord-section">
+            <div className="discord-section-title"><div><span>PHASE 1</span><h3>Minecraft → Discord Webhook 通知</h3><p>伺服器狀態、玩家進出、聊天與錯誤摘要。</p></div><Send /></div>
+            <label className="discord-master-toggle"><input type="checkbox" checked={row.enabled} onChange={(event) => updateRow(row.instanceId, { enabled: event.target.checked })} /><span><strong>啟用 Webhook 事件通知</strong><small>只有啟用且 Webhook 已儲存時才會傳送事件。</small></span></label>
+            <div className="discord-form">
+              <label>Discord Webhook URL<div className="secret-input"><input data-i18n-skip type={row.showWebhook ? 'text' : 'password'} autoComplete="off" value={row.webhookUrl} placeholder={row.clearWebhook ? '儲存後將清除 Webhook' : 'https://discord.com/api/webhooks/...'} onFocus={(event) => { if (row.webhookUrl === DISCORD_SECRET_MASK) event.currentTarget.select(); }} onChange={(event) => updateRow(row.instanceId, { webhookUrl: event.target.value, webhookDirty: true, clearWebhook: false })} /><button type="button" className="ghost icon-button" disabled={revealingSecretKey === webhookRevealKey} aria-label={row.showWebhook ? '隱藏 Webhook URL' : '顯示 Webhook URL'} onClick={() => void toggleDiscordSecret(row, 'webhookUrl')}>{revealingSecretKey === webhookRevealKey ? <LoaderCircle className="spin" /> : row.showWebhook ? <EyeOff /> : <Eye />}</button></div><small>{row.configured && !row.clearWebhook ? '已安全儲存並隱藏；按眼睛可由管理員顯示，或直接覆蓋此欄位更換。' : '用於 Minecraft → Discord 單向事件通知。'}</small></label>
+              <label>Discord 顯示名稱<input value={row.displayName} maxLength={80} onChange={(event) => updateRow(row.instanceId, { displayName: event.target.value })} /></label>
+            </div>
+            <div className="discord-event-grid">
+              <label><input type="checkbox" checked={row.notifyServerStatus} onChange={(event) => updateRow(row.instanceId, { notifyServerStatus: event.target.checked })} /><span><strong>伺服器狀態</strong><small>啟動、完成啟動、停止與異常結束</small></span></label>
+              <label><input type="checkbox" checked={row.notifyPlayerJoinLeave} onChange={(event) => updateRow(row.instanceId, { notifyPlayerJoinLeave: event.target.checked })} /><span><strong>玩家加入／離開</strong><small>辨識 Vanilla、Paper 等常見主控台格式</small></span></label>
+              <label><input type="checkbox" checked={row.notifyPlayerChat} onChange={(event) => updateRow(row.instanceId, { notifyPlayerChat: event.target.checked })} /><span><strong>玩家聊天</strong><small>將 &lt;玩家&gt; 訊息同步至 Discord</small></span></label>
+              <label><input type="checkbox" checked={row.notifyWarnings} onChange={(event) => updateRow(row.instanceId, { notifyWarnings: event.target.checked })} /><span><strong>警告與錯誤</strong><small>可能較頻繁，預設關閉以避免洗版</small></span></label>
+            </div>
+            <div className="actions discord-actions"><button type="button" className="ghost danger-soft" disabled={busy || (!row.configured && !row.webhookUrl)} onClick={() => updateRow(row.instanceId, { clearWebhook: true, webhookUrl: '', webhookDirty: false, showWebhook: false, enabled: false })}><Trash2 />清除 Webhook</button><button type="button" className="ghost inline" disabled={busy || (!row.configured && !row.webhookUrl.trim()) || row.clearWebhook} onClick={() => void testWebhook(row)}>{testingWebhookId === row.instanceId ? <LoaderCircle className="spin" /> : <Send />}{testingWebhookId === row.instanceId ? '傳送中…' : '測試 Webhook'}</button></div>
+          </div>
+
+          <div className="discord-section bot-section">
+            <div className="discord-section-title"><div><span>PHASE 2</span><h3>Discord Bot 雙向聊天與管理</h3><p>同一個 Bot Token 可用於多台實體；後端會共用單一 Gateway 連線，避免重複接收訊息。</p></div><MessageCircle /></div>
+            <label className="discord-master-toggle"><input type="checkbox" checked={row.botEnabled} onChange={(event) => updateRow(row.instanceId, { botEnabled: event.target.checked, relayDiscordToMinecraft: event.target.checked ? row.relayDiscordToMinecraft : false, allowRemoteCommands: event.target.checked ? row.allowRemoteCommands : false, channelTopicEnabled: event.target.checked ? row.channelTopicEnabled : false })} /><span><strong>啟用 Discord Bot</strong><small>需要 Bot Token 與頻道 ID；接收訊息需啟用 Message Content Intent。</small></span></label>
+            <div className="discord-bot-form">
+              <label className="wide">Discord Bot Token<div className="secret-input"><input data-i18n-skip type={row.showBotToken ? 'text' : 'password'} autoComplete="new-password" value={row.botToken} placeholder={row.clearBotToken ? '儲存後將清除 Bot Token' : 'Paste bot token'} onFocus={(event) => { if (row.botToken === DISCORD_SECRET_MASK) event.currentTarget.select(); }} onChange={(event) => updateRow(row.instanceId, { botToken: event.target.value, botTokenDirty: true, clearBotToken: false })} /><button type="button" className="ghost icon-button" disabled={revealingSecretKey === botRevealKey} aria-label={row.showBotToken ? '隱藏 Bot Token' : '顯示 Bot Token'} onClick={() => void toggleDiscordSecret(row, 'botToken')}>{revealingSecretKey === botRevealKey ? <LoaderCircle className="spin" /> : row.showBotToken ? <EyeOff /> : <Eye />}</button></div><small>{row.botConfigured && !row.clearBotToken ? '已安全儲存並隱藏；按眼睛可由管理員顯示，或直接覆蓋此欄位更換。' : '請勿貼入 Client Secret 或 Public Key；此欄位只接受 Bot Token。'}</small></label>
+              <label>Discord 伺服器 ID<input data-i18n-skip inputMode="numeric" value={row.botGuildId} placeholder="可留白；建議填入" onChange={(event) => updateRow(row.instanceId, { botGuildId: event.target.value.replace(/\D/g, '') })} /></label>
+              <label>Discord 頻道 ID<input data-i18n-skip inputMode="numeric" value={row.botChannelId} placeholder="必填" onChange={(event) => updateRow(row.instanceId, { botChannelId: event.target.value.replace(/\D/g, '') })} /></label>
+            </div>
+
+            <div className="discord-event-grid">
+              <label><input type="checkbox" checked={row.relayDiscordToMinecraft} disabled={!row.botEnabled} onChange={(event) => updateRow(row.instanceId, { relayDiscordToMinecraft: event.target.checked })} /><span><strong>Discord → Minecraft 聊天</strong><small>將指定頻道的一般訊息以 tellraw 廣播至遊戲</small></span></label>
+              <label><input type="checkbox" checked={row.allowRemoteCommands} disabled={!row.botEnabled} onChange={(event) => updateRow(row.instanceId, { allowRemoteCommands: event.target.checked })} /><span><strong>允許遠端管理指令</strong><small>必須設定身分組或使用者白名單，預設關閉</small></span></label>
+            </div>
+
+            <div className="discord-topic-settings">
+              <label className="discord-topic-toggle"><input type="checkbox" checked={row.channelTopicEnabled} disabled={!row.botEnabled} onChange={(event) => updateRow(row.instanceId, { channelTopicEnabled: event.target.checked })} /><span><strong>自動更新 Discord 頻道主題</strong><small>顯示 Minecraft 伺服器開啟狀態、核心類型與運作時間。</small></span></label>
+              <label>主題更新間隔<select value={row.channelTopicIntervalSeconds} disabled={!row.botEnabled || !row.channelTopicEnabled} onChange={(event) => updateRow(row.instanceId, { channelTopicIntervalSeconds: Number(event.target.value) as 15 | 30 | 60 })}><option value="15">每 15 秒更新</option><option value="30">每 30 秒更新</option><option value="60">每 60 秒更新</option></select><small>Bot 需要「管理頻道」權限；啟用後會覆寫指定頻道目前的主題。</small></label>
+            </div>
+
+            {row.channelTopicEnabled && (row.channelTopicLastError || row.channelTopicLastUpdatedAt) && <div className={`discord-delivery-state ${row.channelTopicLastError ? 'error' : 'success'}`}>{row.channelTopicLastError ? <AlertTriangle /> : <Check />}<div><strong>{row.channelTopicLastError ? '最近一次頻道主題更新失敗' : '最近一次頻道主題更新成功'}</strong><small data-i18n-skip>{row.channelTopicLastError ?? (row.channelTopicLastUpdatedAt ? new Date(row.channelTopicLastUpdatedAt).toLocaleString(browserLocale()) : '')}</small></div></div>}
+
+            <div className="discord-command-analyzer">
+              <div className="discord-command-analyzer-head">
+                <div><span>COMMAND ANALYSIS</span><h4>Minecraft 全部指令偵測與 Discord 權限</h4><p>先分析核心、啟動檔與模組包；伺服器運行時再逐頁讀取 help，加入插件與模組實際註冊的指令。只有清單中勾選的指令能從 Discord 執行。</p></div>
+                <button type="button" className="ghost inline" disabled={analyzingCommandsId === row.instanceId} onClick={() => void analyzeCommands(row)}>{analyzingCommandsId === row.instanceId ? <LoaderCircle className="spin" /> : <RefreshCw />}{analyzingCommandsId === row.instanceId ? '分析中…' : '偵測全部指令'}</button>
+              </div>
+              <div className="discord-command-summary">
+                <span><small>偵測核心</small><strong data-i18n-skip>{row.commandAnalysis.softwareLabel}</strong></span>
+                <span><small>可用指令</small><strong>{row.commandAnalysis.commands.filter((entry) => entry.available).length}／{row.commandAnalysis.commands.length}</strong></span>
+                <span><small>Discord 已啟用</small><strong>{row.enabledCommands.length}</strong></span>
+                <span><small>運行中分析時間</small><strong data-i18n-skip>{row.commandAnalysisAt ? new Date(row.commandAnalysisAt).toLocaleString(browserLocale()) : '尚未執行'}</strong></span>
+              </div>
+              <div className="discord-command-evidence">{row.commandAnalysis.evidence.map((entry) => <span key={entry}><Check />{entry}</span>)}</div>
+              <div className="actions discord-command-selection-actions">
+                <button type="button" className="ghost inline" onClick={() => applyRecommendedCommands(row)}><ShieldCheck />套用安全建議</button>
+                <button type="button" className="ghost inline" onClick={() => updateRow(row.instanceId, { enabledCommands: [], allowRemoteCommands: false })}><XCircle />取消全部指令</button>
+              </div>
+              <div className="discord-command-catalog">
+                {row.commandAnalysis.commands.map((entry) => {
+                  const selected = row.enabledCommands.includes(entry.key);
+                  const riskLabel = entry.risk === 'read-only' ? '唯讀' : entry.risk === 'server-control' ? '伺服器控制' : entry.risk === 'world-control' ? '世界控制' : '玩家控制';
+                  const categoryLabel = entry.category === 'panel-query' ? '面板查詢' : entry.category === 'panel-control' ? '面板控制' : 'Minecraft 主控台';
+                  return <label className={`discord-command-option ${entry.available ? '' : 'unavailable'} ${selected ? 'selected' : ''}`} key={entry.key}>
+                    <input type="checkbox" checked={selected} disabled={!entry.available} onChange={(event) => toggleDiscordCommand(row, entry.key, event.target.checked)} />
+                    <span className="discord-command-option-body">
+                      <span className="discord-command-option-title"><strong>{entry.label}</strong><code data-i18n-skip>{row.commandPrefix} {entry.usage}</code></span>
+                      <small>{entry.description}</small>
+                      <span className="discord-command-option-meta"><em>{categoryLabel}</em><em className={`risk-${entry.risk}`}>{riskLabel}</em>{entry.dynamic && <em>模組／插件偵測</em>}{entry.requiresRunning && <em>需伺服器運行</em>}</span>
+                      <span className="discord-command-reason">{entry.available ? <Check /> : <AlertTriangle />}<span>{entry.reason}{entry.detectedCommand ? `（${entry.detectedCommand}）` : ''}</span></span>
+                    </span>
+                  </label>;
+                })}
+              </div>
+              <div className="info-box"><Info /><span><strong>安全限制：</strong>內建指令會驗證參數；由模組包 help 動態偵測的指令只有在管理員明確勾選後才會單行傳入主控台，請只開啟你信任的指令。</span></div>
+            </div>
+
+            <div className="discord-command-form">
+              <label>指令前綴<input data-i18n-skip value={row.commandPrefix} maxLength={12} placeholder="!bp" onChange={(event) => updateRow(row.instanceId, { commandPrefix: event.target.value })} /><small>實際可用指令以上方偵測分析與勾選結果為準；help 會列出已啟用指令</small></label>
+              <label>允許的身分組 ID<input data-i18n-skip value={row.allowedRoleIds} placeholder="多個 ID 以逗號分隔" onChange={(event) => updateRow(row.instanceId, { allowedRoleIds: event.target.value })} /><small>成員具有其中任一身分組即可使用管理指令。</small></label>
+              <label>允許的使用者 ID<input data-i18n-skip value={row.allowedUserIds} placeholder="多個 ID 以逗號分隔" onChange={(event) => updateRow(row.instanceId, { allowedUserIds: event.target.value })} /><small>適合指定伺服器擁有者或管理員帳號。</small></label>
+            </div>
+
+            <div className="discord-runtime-card">
+              <div className="discord-runtime-head"><div><span>SERVER RUNTIME</span><h4>伺服器核心與 TPS</h4><p>依實體資料夾中的啟動檔、JAR、Forge／NeoForge libraries 與 spark 檔案偵測。</p></div><Gauge /></div>
+              <div className="discord-runtime-grid">
+                <div><small>偵測到的核心</small><strong data-i18n-skip>{row.serverSoftwareLabel}</strong><span data-i18n-skip>{row.serverSoftwareDetectedBy}</span></div>
+                <div><small>TPS 指令</small><strong data-i18n-skip>{row.tpsCommand ?? '不支援'}</strong><span>{row.tpsSupported ? '可從面板或 Discord 指令查詢' : '此核心沒有內建 TPS 指令；Fabric／Vanilla 可安裝 spark。'}</span></div>
+              </div>
+              <div className="actions discord-runtime-actions"><button type="button" className="ghost inline" disabled={checkingTpsId === row.instanceId || !row.tpsSupported} onClick={() => void checkTps(row)}>{checkingTpsId === row.instanceId ? <LoaderCircle className="spin" /> : <Activity />}{checkingTpsId === row.instanceId ? '查詢中…' : '查看 TPS'}</button></div>
+              {tpsResult && <div className={`discord-tps-result ${tpsResult.running && tpsResult.supported ? 'success' : 'warning'}`}><div className="discord-tps-metrics"><span><small>目前 TPS</small><strong data-i18n-skip>{tpsResult.currentTps === null ? '—' : tpsResult.currentTps.toFixed(2)}</strong></span><span><small>MSPT</small><strong data-i18n-skip>{tpsResult.mspt === null ? '—' : `${tpsResult.mspt.toFixed(2)} ms`}</strong></span><span><small>檢查時間</small><strong data-i18n-skip>{new Date(tpsResult.checkedAt).toLocaleString(browserLocale())}</strong></span></div><p data-i18n-skip>{tpsResult.message}</p>{tpsResult.lines.length > 0 && <details><summary>主控台回應</summary><pre data-i18n-skip>{tpsResult.lines.join('\n')}</pre></details>}</div>}
+            </div>
+
+            {(row.botLastError || row.botLastConnectedAt || row.botUserTag) && <div className={`discord-delivery-state ${row.botLastError ? 'error' : 'success'}`}><span className={`discord-state-dot ${row.botState}`} /> <div><strong>{row.botLastError ? 'Discord Bot 最近錯誤' : botStateLabel(row)}</strong><small data-i18n-skip>{row.botLastError ?? (row.botLastConnectedAt ? `最近連線：${new Date(row.botLastConnectedAt).toLocaleString(browserLocale())}` : '')}</small></div></div>}
+
+            <div className="actions discord-actions"><button type="button" className="ghost danger-soft" disabled={busy || (!row.botConfigured && !row.botToken)} onClick={() => updateRow(row.instanceId, { clearBotToken: true, botToken: '', botTokenDirty: false, showBotToken: false, botEnabled: false, relayDiscordToMinecraft: false, allowRemoteCommands: false, channelTopicEnabled: false })}><Trash2 />清除 Bot Token</button><button type="button" className="ghost inline" disabled={busy || (!row.botConfigured && !row.botToken.trim()) || !row.botChannelId || row.clearBotToken} onClick={() => void testBot(row)}>{testingBotId === row.instanceId ? <LoaderCircle className="spin" /> : <Send />}{testingBotId === row.instanceId ? '傳送中…' : '測試 Bot 傳送'}</button></div>
+          </div>
+
+          {(row.lastSentAt || row.lastError) && <div className={`discord-delivery-state ${row.lastError ? 'error' : 'success'}`}>{row.lastError ? <AlertTriangle /> : <Check />}<div><strong>{row.lastError ? '最近一次 Webhook 傳送失敗' : '最近一次 Webhook 傳送成功'}</strong><small data-i18n-skip>{row.lastError ?? (row.lastSentAt ? new Date(row.lastSentAt).toLocaleString(browserLocale()) : '')}</small></div></div>}
+
+          <div className="actions discord-save-actions"><button type="button" className="primary inline" disabled={busy} onClick={() => void saveRow(row)}>{savingId === row.instanceId ? <LoaderCircle className="spin" /> : <Save />}{savingId === row.instanceId ? '儲存中…' : '儲存 Discord 設定'}</button></div>
+          </>}
+        </section>;
+      })}
+    </div>
+  </>;
 }
 
 /** 管理面板顏色、背景、登入頁文案，以及重新啟動後生效的 PORT／綁定 IP。 */
@@ -2199,7 +2603,7 @@ function SettingsPage({
 /** 顯示 BlockPilot 的定位、核心能力、目前版本與官方專案連結。 */
 function AboutPage() {
   return <>
-    <header><div><span className="eyebrow">07 / ABOUT</span><h1>關於 BlockPilotMC</h1><p>給 Minecraft Java 伺服器管理員使用的自架式控制板。</p></div></header>
+    <header><div><span className="eyebrow">08 / ABOUT</span><h1>關於 BlockPilotMC</h1><p>給 Minecraft Java 伺服器管理員使用的自架式控制板。</p></div></header>
     <section className="about-hero">
       <div className="about-mark" aria-hidden="true">BP</div>
       <div><span className="eyebrow">BLOCKPILOT MINECRAFT PANEL</span><h2>BlockPilotMC 是一套給 Minecraft Java 伺服器管理員使用的自架式控制板。</h2><p>你可以在瀏覽器裡開關伺服器、查看主控台、編輯檔案、安裝模組與建立備份。資料和伺服器檔案都留在自己的主機上。</p></div>
@@ -2211,7 +2615,7 @@ function AboutPage() {
       <article><ShieldCheck /><strong>本機部署</strong><p>面板資料、帳號紀錄和伺服器檔案都由自己的主機保存。</p></article>
     </div>
     <section className="about-release">
-      <div><span>目前版本</span><strong>v1.0.2</strong><small>穩定維護版本</small></div>
+      <div><span>目前版本</span><strong>v1.0.4</strong><small>Windows 與 Linux 正式版本</small></div>
       <div className="about-links">
         <a className="primary inline" href={PROJECT_LINKS.github} target="_blank" rel="noreferrer"><Github />GitHub</a>
         {PROJECT_LINKS.discord
@@ -2334,7 +2738,7 @@ function UserManagement({ notify }: { notify: Notify }) {
           idleTimeoutMinutes: form.idleTimeoutMinutes,
           ...(form.password ? { password: form.password } : {}),
         }) });
-        notify(result.appliesOnNextLogin ? '帳號設定已更新；新的登入期限會在下次登入套用' : '帳號設定已更新');
+        notify(result.appliesOnNextLogin ? '帳號設定已儲存；新的登入期限會在下次登入套用' : '帳號設定已儲存');
       } else {
         await api('/api/users', { method: 'POST', body: JSON.stringify({
           username: form.username, password: form.password, role: form.role,

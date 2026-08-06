@@ -4,7 +4,7 @@
   <h1>BlockPilotMC</h1>
   <p><strong>Self-hosted Minecraft Java server management for Windows and Linux.</strong></p>
 
-  [![Version](https://img.shields.io/badge/version-v1.0.2-2f9e44.svg)](./RELEASE_NOTES.md)
+  [![Version](https://img.shields.io/badge/version-v1.0.4-5865F2.svg)](./RELEASE_NOTES.md)
   [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-1f6feb.svg)](./docs/INSTALLATION.md)
   [![Node.js](https://img.shields.io/badge/Node.js-22--26-43853d.svg)](https://nodejs.org/)
   [![License](https://img.shields.io/badge/license-Apache%202.0-c97b28.svg)](./LICENSE)
@@ -23,6 +23,7 @@
     <a href="README.zh-CN.md">简体中文</a>
   </p>
 </div>
+
 
 ## What is BlockPilotMC?
 
@@ -84,7 +85,8 @@ Add an existing server directory and let BlockPilotMC help detect its launch com
 6. Monitor host CPU and memory together with Java PID, Minecraft CPU, RSS memory, JVM limit, and uptime.
 7. Manage administrator and operator accounts, session limits, idle sign-out, login protection, and audit records.
 8. Choose a light or dark interface, upload a background, edit sign-in text, and configure the panel port or optional bind IP.
-9. Run from source on Windows or Linux, or use the included systemd and Docker examples.
+9. Integrate Discord Webhooks and Bots for notifications, bidirectional chat, channel status topics, and restricted remote commands.
+10. Run from source on Windows or Linux, or use the included systemd and Docker examples.
 
 ## Runtime requirements
 
@@ -109,7 +111,7 @@ Start-BlockPilot.bat      Language selection menu
 
 All three language launchers check for npm, install Node.js LTS through `winget` when needed, install the locked project dependencies, and build the project. Windows then opens two consoles: a WEB startup window with the panel address, and a separate API window for service messages. Routine successful dashboard polling is hidden so the API console remains readable.
 
-BlockPilotMC v1.0.2 uses `better-sqlite3` 13.0.2, which includes Windows x64 prebuilt files. Python and Visual Studio Build Tools are therefore not expected for a normal supported Windows x64 installation. If npm has to fall back to native compilation, the launcher stores the full output in `runtime/install/npm-install.log` and shows concise instructions for Python 3 and Visual Studio 2022 Build Tools with the **Desktop development with C++** workload. A production-dependency audit is saved separately as `runtime/install/npm-audit.log`; findings are reported without applying an automatic breaking update.
+BlockPilotMC v1.0.4 uses `better-sqlite3` 13.0.2, which includes Windows x64 prebuilt files. Python and Visual Studio Build Tools are therefore not expected for a normal supported Windows x64 installation. If npm has to fall back to native compilation, the launcher stores the full output in `runtime/install/npm-install.log` and shows concise instructions for Python 3 and Visual Studio 2022 Build Tools with the **Desktop development with C++** workload. A production-dependency audit is saved separately as `runtime/install/npm-audit.log`; findings are reported without applying an automatic breaking update.
 
 The first startup creates `.env` and prints a randomly generated administrator password. Save it and change the password after signing in.
 
@@ -118,7 +120,7 @@ The first startup creates `.env` and prints a randomly generated administrator p
 Ubuntu and Debian can install BlockPilotMC as a systemd service with one command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.2/scripts/install-ubuntu.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.4/scripts/install-ubuntu.sh | sudo bash
 ```
 
 After installation, open `http://<server-ip>:8787`. The installer prints the initial administrator password once and enables automatic startup.
@@ -175,6 +177,7 @@ Do not commit `.env`, runtime data, server files, credentials, or API keys. See 
 - [Release notes](RELEASE_NOTES.md)
 - [Installation](docs/INSTALLATION.md)
 - [Configuration](docs/CONFIGURATION.md)
+- [Discord integration](docs/DISCORD.md)
 - [Docker](docs/DOCKER.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)

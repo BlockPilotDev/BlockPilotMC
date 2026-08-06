@@ -1,77 +1,60 @@
-# BlockPilotMC v1.0.2
+# BlockPilotMC v1.0.4
+- Windows EN/TW/ZH launchers now pass their selected language into the dedicated API console; English startup no longer displays Traditional Chinese API messages.
 
-BlockPilotMC v1.0.2 is a maintenance release of the self-hosted Minecraft Java server management panel for Windows and Linux. It keeps the v1.0 feature set and improves Windows dependency installation, Linux startup, systemd deployment, and console readability.
+- Fixed Windows PowerShell 5.1 parsing failures in the dependency installer by packaging localized `.ps1` files as UTF-8 with BOM.
 
-## Main functions
+BlockPilotMC v1.0.4 is the formal release that consolidates the latest maintenance work and the completed Discord integration. It supports Windows and Linux and remains licensed under Apache-2.0.
 
-- Create Paper, Purpur, Vanilla, Fabric, Folia, Forge, NeoForge, and Velocity servers.
-- Import existing server folders and detect common JAR files, argument files, and launch scripts.
-- Start, stop, restart, force-stop, and optionally auto-start managed servers.
-- Use a live WebSocket console, send commands, search output, and keep console history.
-- Browse and edit server files, manage `server.properties`, plugins, mods, and manually added JAR files.
-- Search Modrinth, install supported `.mrpack` packages, and import server-pack archives.
-- Create full or world-only backups, schedule world backups, and download or restore archives.
-- Monitor host CPU and memory together with Java PID, Minecraft CPU, RSS memory, JVM limit, and uptime.
-- Manage administrator and operator accounts, session limits, idle sign-out, login protection, and audit records.
-- Choose a light or dark interface, upload a background image, edit sign-in text, and configure the panel port or optional bind IP.
+## Discord integration
 
-## v1.0.2 maintenance changes
+- Per-instance Discord Incoming Webhook notifications for server start, ready, stop, player join/leave, player chat, warnings, and errors.
+- Encrypted Webhook URL and Bot Token storage with masked fields and administrator-only reveal controls.
+- Discord Bot Gateway connection with heartbeat, reconnect, resume, and shared connections for instances using the same token.
+- Discord → Minecraft chat through `tellraw`, with loop prevention and message filtering.
+- Restricted Discord management commands with role and user allow-lists.
+- Server/core/mod/plugin command analysis and a selectable permission list; `tp` is included in the recommended default set.
+- TPS detection for Paper, Purpur, Folia, Forge, NeoForge, and spark-enabled servers.
+- Optional Discord channel-topic updates every 15, 30, or 60 seconds with server state, detected software, and uptime.
+- Audit records for allowed, denied, and failed Discord management actions without exposing secrets.
 
-- Updated `better-sqlite3` from 13.0.1 to 13.0.2 and locked the exact version. The newer package includes platform-specific prebuilt files for supported Windows x64 and Linux environments, so a normal installation no longer needs to compile SQLite locally.
-- Updated `@fastify/static` to 10.1.2. Its dependency chain now uses `glob` 13, removing the `glob@11.1.0` deprecation warning from the locked install.
-- Added a localized Windows dependency helper for English, Traditional Chinese, and Simplified Chinese launchers. It keeps verbose npm output in `runtime/install/npm-install.log` and gives concise Python/Visual C++ guidance only when a native build fallback fails.
-- Windows source installation now uses `npm ci` for reproducible installs from `package-lock.json`.
-- Added a separate production-dependency audit report at `runtime/install/npm-audit.log`. Audit findings are reported without automatically running a breaking `npm audit fix --force`.
-- Corrected the Linux platform-detection command used by `start-linux.sh`.
-- The systemd installer now installs dependencies and builds the API and web interface before enabling the service.
-- The systemd service starts the prebuilt `app.js` directly instead of running installation or build tasks during service startup.
-- Panel port and bind-IP settings can be saved while the hardened systemd service keeps the remaining application files read-only.
-- Added a one-line Ubuntu and Debian installer.
-- Improved installation failure reporting by showing the service status and recent journal entries.
-- Windows source launchers separate WEB startup information from the API console.
-- Fixed a Windows launcher false error where the API console opened successfully but the WEB launcher still reported that the separate API console could not be opened.
-- Windows WEB launcher windows now close automatically after opening the panel, without showing a `Press any key to continue` prompt.
-- Routine successful dashboard polling is no longer printed to the API console; failed and slow requests remain visible.
-- Improved live-console text selection contrast so selected log text remains readable in both light and dark themes.
+## Console and instance improvements
 
-## Platforms and startup
+- Added per-instance input and output encodings: UTF-8, UTF-16, GBK, GB2312, GB18030, BIG5, BIG5-HKSCS, and Shift_JIS.
+- Console output is decoded using the selected encoding and stored internally as UTF-8.
+- Console input, Discord commands, stop commands, TPS queries, and command analysis use the selected input encoding.
+- Live-console auto-scroll remains pinned to the newest output until the operator explicitly turns it off.
+- Improved selected-text contrast and pale success-notification colors in light and dark themes.
+- Fixed modpack selection so the suggested instance name follows the newly selected pack unless the operator has manually edited the name.
+- Added saved notifications to configuration and file-save workflows.
 
-BlockPilotMC supports Node.js 22–26, npm 10 or later, and a Java version compatible with the selected Minecraft server.
+## Startup and dependency fixes
 
-Windows source launchers:
+- Updated `better-sqlite3` to 13.0.2 and restored `iconv-lite` for console encoding.
+- Windows launchers verify required dependencies, use reproducible `npm ci`, preserve detailed installation logs, and keep the API in a dedicated console.
+- Removed UTF-8 BOM from BAT/CMD launchers so `@echo off` works correctly and commands are no longer echoed.
+- Windows WEB launcher closes automatically after the panel opens; the API console remains running.
+- Linux direct startup, systemd installation, and Docker examples remain available.
+
+## Upgrade notes
+
+Back up these locations before replacing an existing installation:
 
 ```text
-Start-BlockPilot-EN.bat   English
-Start-BlockPilot-TW.bat   Traditional Chinese
-Start-BlockPilot-ZH.bat   Simplified Chinese
-Start-BlockPilot.bat      Language selection menu
+runtime/
+Server/
+backups/
+.env
 ```
 
-Linux direct startup:
+The SQLite schema is migrated automatically. Existing encrypted Discord Webhook settings remain compatible. Bot-related settings remain disabled until a token and channel are configured.
 
-```bash
-chmod +x start-linux.sh
-./start-linux.sh
-```
+## Requirements
 
-Ubuntu and Debian systemd installation:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.2/scripts/install-ubuntu.sh | sudo bash
-```
-
-## Data and security
-
-Runtime data stays under `runtime/` and Minecraft instances stay under `Server/`. These directories, together with `.env`, databases, logs, backups, secrets, and build output, are excluded from Git.
-
-For remote administration, use HTTPS behind a trusted reverse proxy, a VPN, or another access-control layer. Do not expose the panel directly to an untrusted public network.
-
-## Current limits
-
-- One installation manages one host.
-- CurseForge API-key integration is paused in v1.0.2. Server Pack ZIP upload, Modrinth `.mrpack`, and best-effort public URL import remain available.
-- Windows and Linux release archives should be built and tested on their target platform.
+- Node.js 22–26
+- npm 10 or later
+- A Java version compatible with the selected Minecraft server
+- Windows 10/11, Windows Server, or a common x86_64 Linux distribution
 
 ## License
 
-BlockPilotMC v1.0.2 is distributed under the [Apache License 2.0](LICENSE). Preserve the license and NOTICE files when redistributing the project or a modified build. Third-party packages and services remain subject to their own licenses and terms.
+BlockPilotMC v1.0.4 is distributed under the [Apache License 2.0](LICENSE). Preserve `LICENSE`, `NOTICE`, and applicable third-party notices when redistributing the project.

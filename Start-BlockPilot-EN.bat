@@ -1,12 +1,12 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.2
+REM BlockPilot Minecraft Panel v1.0.4
 REM Purpose: Check npm, install dependencies, build the project, and open separate WEB and API consoles.
 REM Maintenance: Keep the split-console startup flow synchronized with the public documentation.
 
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title BlockPilotMC WEB v1.0.2 - English
+title BlockPilotMC WEB - English
 cd /d "%~dp0"
 set "PANEL_PORT=8787"
 
@@ -29,6 +29,11 @@ if not defined CURRENT_LOCK_HASH (
 set "SAVED_LOCK_HASH="
 if exist ".blockpilot-npm-lock.sha256" set /p SAVED_LOCK_HASH=<".blockpilot-npm-lock.sha256"
 if /I not "!CURRENT_LOCK_HASH!"=="!SAVED_LOCK_HASH!" set "NEED_INSTALL=1"
+REM Reinstall when a required runtime dependency is missing, even if the saved lock hash matches.
+if "!NEED_INSTALL!"=="0" (
+  node -e "require.resolve('iconv-lite')" >nul 2>&1
+  if errorlevel 1 set "NEED_INSTALL=1"
+)
 if "!NEED_INSTALL!"=="1" (
   echo [INFO] Preparing project dependencies...
   powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\windows\Install-Dependencies.ps1" -Locale "en"
@@ -88,7 +93,7 @@ if not exist "scripts\windows\Start-BlockPilot-API.cmd" (
 REM The previous API health check intentionally returns ERRORLEVEL 1 when no API is running.
 REM START can preserve that old value even after opening the console successfully, so clear it first.
 "%ComSpec%" /d /c exit 0
-start "BlockPilotMC API v1.0.2" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd"
+start "BlockPilotMC API - English" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd" en
 if errorlevel 1 (
   echo [ERROR] The separate API console could not be opened.
   exit /b 1
@@ -130,7 +135,7 @@ exit /b 0
 
 :PrintHeader
 echo ============================================================
-echo   BlockPilot Minecraft Panel v1.0.2
+echo   BlockPilotMC v1.0.4
 echo   WEB Startup Console - English
 echo ============================================================
 echo.

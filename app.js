@@ -41,10 +41,102 @@ function ensureInitialEnvironment() {
 process.chdir(root);
 process.env.BLOCKPILOT_ROOT = root;
 process.env.NODE_ENV = process.env.NODE_ENV || 'production';
+const launcherConsoleLocale = process.env.BLOCKPILOT_LOCALE;
 ensureInitialEnvironment();
 dotenv.config({ path: envPath, override: true });
+if (launcherConsoleLocale) process.env.BLOCKPILOT_LOCALE = launcherConsoleLocale;
 
-const VERSION = '1.0.2';
+const VERSION = '1.0.4';
+const CONSOLE_LOCALE = (() => {
+  const value = process.env.BLOCKPILOT_LOCALE?.trim().toLowerCase();
+  if (value === 'zh-tw' || value === 'tw' || value === 'traditional') return 'zh-TW';
+  if (value === 'zh-cn' || value === 'zh' || value === 'cn' || value === 'simplified') return 'zh-CN';
+  return 'en';
+})();
+const MESSAGES = {
+  en: {
+    frontendReady: 'Frontend interface is ready',
+    rebuildWeb: 'An interface update was detected. Rebuilding; please wait…',
+    firstBuild: 'First startup is building the frontend interface; please wait…',
+    prebuiltMissing: 'The frontend build for this version was not found. Run scripts/install-systemd.sh again to complete the update.',
+    viteMissing: 'Frontend build program not found',
+    sourceMissing: 'Frontend source files not found',
+    buildFailed: 'Frontend build failed',
+    buildOutputMissing: 'The frontend build completed, but apps\web\dist\index.html was not found',
+    buildComplete: 'Frontend build completed',
+    uncaught: 'Uncaught error',
+    promise: 'Promise rejection',
+    firstEnv: 'A .env file was created for first startup. Save the administrator credentials below and change the password after signing in.',
+    initialAdminUser: 'Initial administrator username',
+    initialAdminPassword: 'Initial administrator password',
+    loadingCore: 'Loading BlockPilot core modules…',
+    runtime: 'Runtime environment',
+    workingDirectory: 'Working directory',
+    started: 'BlockPilot Minecraft Panel started',
+    panelUrl: 'Panel URL',
+    apiHealth: 'API health check',
+    lanUrl: 'LAN URL',
+    devPort: 'Port 5173 is for development mode and is not required for standard startup',
+    stop: 'Press Ctrl+C to stop this program',
+    startupFailed: 'Panel startup failed',
+    unknown: 'unknown',
+  },
+  'zh-TW': {
+    frontendReady: '前端介面已就緒',
+    rebuildWeb: '偵測到介面更新，正在重新建置，請稍候…',
+    firstBuild: '首次啟動正在建置前端介面，請稍候…',
+    prebuiltMissing: '找不到目前版本的前端建置檔。請重新執行 scripts/install-systemd.sh 完成更新。',
+    viteMissing: '找不到前端建置程式',
+    sourceMissing: '找不到前端原始檔',
+    buildFailed: '前端建置失敗',
+    buildOutputMissing: '前端建置程序已完成，但找不到 apps\web\dist\index.html',
+    buildComplete: '前端介面建置完成',
+    uncaught: '未捕捉錯誤',
+    promise: 'Promise 錯誤',
+    firstEnv: '首次啟動已建立 .env，請保存下列管理員帳密並於登入後變更密碼。',
+    initialAdminUser: '初始管理員帳號',
+    initialAdminPassword: '初始管理員密碼',
+    loadingCore: '正在載入 BlockPilot 核心模組…',
+    runtime: '執行環境',
+    workingDirectory: '工作目錄',
+    started: 'BlockPilot Minecraft Panel 已啟動',
+    panelUrl: '面板網址',
+    apiHealth: 'API 檢查',
+    lanUrl: '區域網路',
+    devPort: '5173 為開發模式連接埠，標準啟動不需使用',
+    stop: '關閉本程式請按 Ctrl+C',
+    startupFailed: '面板啟動失敗',
+    unknown: '未知',
+  },
+  'zh-CN': {
+    frontendReady: '前端界面已就绪',
+    rebuildWeb: '检测到界面更新，正在重新构建，请稍候…',
+    firstBuild: '首次启动正在构建前端界面，请稍候…',
+    prebuiltMissing: '找不到当前版本的前端构建文件。请重新运行 scripts/install-systemd.sh 完成更新。',
+    viteMissing: '找不到前端构建程序',
+    sourceMissing: '找不到前端源文件',
+    buildFailed: '前端构建失败',
+    buildOutputMissing: '前端构建程序已完成，但找不到 apps\web\dist\index.html',
+    buildComplete: '前端界面构建完成',
+    uncaught: '未捕获错误',
+    promise: 'Promise 错误',
+    firstEnv: '首次启动已创建 .env，请保存以下管理员账号密码，并在登录后更改密码。',
+    initialAdminUser: '初始管理员账号',
+    initialAdminPassword: '初始管理员密码',
+    loadingCore: '正在加载 BlockPilot 核心模块…',
+    runtime: '运行环境',
+    workingDirectory: '工作目录',
+    started: 'BlockPilot Minecraft Panel 已启动',
+    panelUrl: '面板网址',
+    apiHealth: 'API 检查',
+    lanUrl: '局域网',
+    devPort: '5173 是开发模式端口，标准启动无需使用',
+    stop: '关闭本程序请按 Ctrl+C',
+    startupFailed: '面板启动失败',
+    unknown: '未知',
+  },
+};
+const message = MESSAGES[CONSOLE_LOCALE];
 const WEB_BUILD_REVISION = VERSION;
 const PORT = Number(process.env.PORT || 8787);
 const COLOR = process.stdout.isTTY && process.env.NO_COLOR !== '1';
@@ -60,7 +152,7 @@ const ansi = {
 };
 
 function time() {
-  return new Intl.DateTimeFormat('zh-TW', {
+  return new Intl.DateTimeFormat(CONSOLE_LOCALE, {
     hour12: false,
     hour: '2-digit',
     minute: '2-digit',
@@ -133,25 +225,25 @@ function buildWebIfNeeded() {
   const forceBuild = process.env.BLOCKPILOT_REBUILD_WEB === '1';
   const prebuiltService = process.env.BLOCKPILOT_PREBUILT === '1';
   if (webBuildIsCurrent() && !forceBuild) {
-    log('INFO', '前端介面已就緒');
+    log('INFO', message.frontendReady);
     return;
   }
 
   // systemd 安裝會在啟用服務前完成建置；正式服務不應在唯讀環境執行 npm 或 Vite。
   if (prebuiltService) {
-    throw new Error('找不到目前版本的前端建置檔。請重新執行 scripts/install-systemd.sh 完成更新。');
+    throw new Error(message.prebuiltMissing);
   }
 
   const webRoot = path.join(root, 'apps', 'web');
   const viteEntry = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
   if (!fs.existsSync(viteEntry)) {
-    throw new Error(`找不到前端建置程式：${viteEntry}`);
+    throw new Error(`${message.viteMissing}: ${viteEntry}`);
   }
   if (!fs.existsSync(path.join(webRoot, 'index.html'))) {
-    throw new Error(`找不到前端原始檔：${webRoot}`);
+    throw new Error(`${message.sourceMissing}: ${webRoot}`);
   }
 
-  log('WARN', forceBuild || webIsBuilt() ? '偵測到介面更新，正在重新建置，請稍候…' : '首次啟動正在建置前端介面，請稍候…');
+  log('WARN', forceBuild || webIsBuilt() ? message.rebuildWeb : message.firstBuild);
   const result = spawnSync(process.execPath, [viteEntry, 'build'], {
     cwd: webRoot,
     env: { ...process.env, NODE_ENV: 'production' },
@@ -163,31 +255,31 @@ function buildWebIfNeeded() {
   if (result.error) throw result.error;
   if (result.status !== 0) {
     const details = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
-    throw new Error(`前端建置失敗（錯誤碼 ${result.status ?? 'unknown'}）${details ? `\n${details}` : ''}`);
+    throw new Error(`${message.buildFailed} (code ${result.status ?? message.unknown})${details ? `\n${details}` : ''}`);
   }
   if (!webIsBuilt()) {
-    throw new Error('前端建置程序已完成，但找不到 apps\\web\\dist\\index.html');
+    throw new Error(message.buildOutputMissing);
   }
   fs.writeFileSync(sourceWebBuildStampPath(), `${WEB_BUILD_REVISION}\n`, 'utf8');
-  log('INFO', '前端介面建置完成');
+  log('INFO', message.buildComplete);
 }
 
 process.on('uncaughtException', (error) => {
-  log('ERROR', `未捕捉錯誤：${error?.stack || error}`);
+  log('ERROR', `${message.uncaught}: ${error?.stack || error}`);
 });
 process.on('unhandledRejection', (error) => {
-  log('ERROR', `Promise 錯誤：${error?.stack || error}`);
+  log('ERROR', `${message.promise}: ${error?.stack || error}`);
 });
 
 printBanner();
 if (generatedInitialCredentials) {
-  log('WARN', '首次啟動已建立 .env，請保存下列管理員帳密並於登入後變更密碼。');
-  log('INFO', `初始管理員帳號：${generatedInitialCredentials.username}`);
-  log('INFO', `初始管理員密碼：${generatedInitialCredentials.password}`);
+  log('WARN', message.firstEnv);
+  log('INFO', `${message.initialAdminUser}: ${generatedInitialCredentials.username}`);
+  log('INFO', `${message.initialAdminPassword}: ${generatedInitialCredentials.password}`);
 }
-log('INFO', '正在載入 BlockPilot 核心模組…');
-log('INFO', `執行環境：Node.js ${process.version} / ${process.platform} ${process.arch}`);
-log('INFO', `工作目錄：${root}`);
+log('INFO', message.loadingCore);
+log('INFO', `${message.runtime}: Node.js ${process.version} / ${process.platform} ${process.arch}`);
+log('INFO', `${message.workingDirectory}: ${root}`);
 
 const releaseApi = new URL('./app/api/dist/index.js', import.meta.url);
 const sourceApi = new URL('./apps/api/dist/index.js', import.meta.url);
@@ -203,16 +295,16 @@ try {
   }
 
   log('INFO', '==============================================');
-  log('INFO', 'BlockPilot Minecraft Panel 已啟動');
-  log('INFO', `面板網址：http://127.0.0.1:${PORT}`);
-  log('INFO', `API 檢查：http://127.0.0.1:${PORT}/api/health`);
+  log('INFO', message.started);
+  log('INFO', `${message.panelUrl}: http://127.0.0.1:${PORT}`);
+  log('INFO', `${message.apiHealth}: http://127.0.0.1:${PORT}/api/health`);
   for (const address of getLanAddresses()) {
-    log('INFO', `區域網路：http://${address}:${PORT}`);
+    log('INFO', `${message.lanUrl}: http://${address}:${PORT}`);
   }
-  log('INFO', '5173 為開發模式連接埠，標準啟動不需使用');
-  log('INFO', '關閉本程式請按 Ctrl+C');
+  log('INFO', message.devPort);
+  log('INFO', message.stop);
   log('INFO', '==============================================');
 } catch (error) {
-  log('ERROR', `面板啟動失敗：${error?.stack || error}`);
+  log('ERROR', `${message.startupFailed}: ${error?.stack || error}`);
   process.exitCode = 1;
 }

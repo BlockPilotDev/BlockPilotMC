@@ -76,8 +76,12 @@ npm run check:source
 
 ## CurseForge API Key（暫停規劃）
 
-BlockPilotMC v1.0.2 已暫停 CurseForge API Key 與官方 API 整合規劃。目前沒有 API Key 設定欄位、環境變數或內建共用金鑰，管理員也不需要在 `.env` 加入 CurseForge 設定。
+BlockPilotMC v1.0.4 已暫停 CurseForge API Key 與官方 API 整合規劃。目前沒有 API Key 設定欄位、環境變數或內建共用金鑰，管理員也不需要在 `.env` 加入 CurseForge 設定。
 
 現階段請使用作者提供的 Server Pack ZIP、Modrinth `.mrpack` 或公開直接下載網址。CurseForge 公開頁面僅採最佳努力解析；若下載遭網站阻擋，請在瀏覽器下載 Server Pack 後再上傳到面板。
 
 請勿自行把 CurseForge API Key 寫入 `.env`、前端、GitHub Actions、Dockerfile、Issue、日誌或 Release 包。是否恢復此功能，將在自架式使用方式、平台規則及安全保存方案確認後再評估。
+
+## Discord 整合
+
+Webhook URL 與 Bot Token 由 API 後端加密保存，不應寫入 `.env`。完整設定、權限與安全說明請參閱 [Discord 整合](DISCORD.md)。

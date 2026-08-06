@@ -1,6 +1,6 @@
 {
   "name": "@blockpilot/api",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -20,7 +20,8 @@
     "dotenv": "^16.4.7",
     "fastify": "^5.2.1",
     "tar": "^7.4.3",
-    "zod": "^3.24.2"
+    "zod": "^3.24.2",
+    "iconv-lite": "0.7.3"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",

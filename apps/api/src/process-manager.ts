@@ -10,11 +10,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import {
   descendantProcesses, getProcess, isJavaProcess, listProcesses, type ProcessEntry,
 } from './process-tree.js';
+import { discordBridge } from './discord-bridge.js';
+import {
+  createConsoleDecoder, encodeConsoleInput, javaConsoleEncodingOptions, normalizeConsoleEncoding,
+  type ConsoleEncoding, type ConsoleEncodingSettings,
+} from './console-encoding.js';
 
 type TrackingSource = 'spawned-java' | 'child-java' | 'jar-command-match' | 'waiting-for-java' | 'unavailable';
 
@@ -40,6 +44,8 @@ type Runtime = {
   resolver: Promise<void> | null;
   metricSample: { pid: number; sampledAt: number; cpuTime100ns: number } | null;
   stopping: boolean;
+  inputEncoding: ConsoleEncoding;
+  outputEncoding: ConsoleEncoding;
 };
 
 type ConsoleSession = {
@@ -175,6 +181,7 @@ class ProcessManager extends EventEmitter {
     runtime.logs.push(entry);
     try { runtime.logStream?.write(`${entry}\n`); } catch { /* console persistence is best-effort */ }
     this.emit(`log:${id}`, entry);
+    discordBridge.onConsoleLine(id, entry);
   }
 
   private pushSystemLog(id: number, runtime: Runtime, text: string) {
@@ -262,10 +269,12 @@ class ProcessManager extends EventEmitter {
     })().finally(() => { runtime.resolver = null; });
   }
 
-  start(id: number, directory: string, command: string) {
+  start(id: number, directory: string, command: string, encodingSettings: Partial<ConsoleEncodingSettings> = {}) {
     if (this.runtimes.has(id)) throw new Error('Instance is already running');
     this.histories.set(id, []);
     const startedAt = Date.now();
+    const inputEncoding = normalizeConsoleEncoding(encodingSettings.inputEncoding);
+    const outputEncoding = normalizeConsoleEncoding(encodingSettings.outputEncoding);
     const runId = `${id}-${startedAt}`;
     fs.mkdirSync(this.consoleHistoryDirectory, { recursive: true });
     const logFile = path.join(this.consoleHistoryDirectory, `instance-${id}-current.log`);
@@ -278,15 +287,16 @@ class ProcessManager extends EventEmitter {
     const expectedJar = java ?? parseExpectedJar(command, directory);
     const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
     const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-lc', command];
-    const utf8Env = {
+    const consoleEnv = {
       ...process.env,
       LANG: process.env.LANG || 'zh_TW.UTF-8',
       LC_ALL: process.env.LC_ALL || 'zh_TW.UTF-8',
-      JAVA_TOOL_OPTIONS: [process.env.JAVA_TOOL_OPTIONS, '-Dfile.encoding=UTF-8', '-Dsun.stdout.encoding=UTF-8', '-Dsun.stderr.encoding=UTF-8'].filter(Boolean).join(' '),
+      JAVA_TOOL_OPTIONS: [process.env.JAVA_TOOL_OPTIONS, ...javaConsoleEncodingOptions({ inputEncoding, outputEncoding })]
+        .filter(Boolean).join(' '),
     };
     const child = java
-      ? spawn(java.executable, java.args, { cwd: directory, env: utf8Env, stdio: 'pipe', windowsHide: true })
-      : spawn(shell, shellArgs, { cwd: directory, env: utf8Env, stdio: 'pipe', windowsHide: true });
+      ? spawn(java.executable, java.args, { cwd: directory, env: consoleEnv, stdio: 'pipe', windowsHide: true })
+      : spawn(shell, shellArgs, { cwd: directory, env: consoleEnv, stdio: 'pipe', windowsHide: true });
     const runtime: Runtime = {
       process: child,
       startedAt,
@@ -307,8 +317,11 @@ class ProcessManager extends EventEmitter {
       resolver: null,
       metricSample: null,
       stopping: false,
+      inputEncoding,
+      outputEncoding,
     };
     this.runtimes.set(id, runtime);
+    discordBridge.onProcessStarted(id);
 
     if (runtime.trackedJavaPid) {
       this.pushSystemLog(id, runtime, `啟動時直接取得 Java PID ${runtime.trackedJavaPid}${runtime.expectedJarPath ? `，JAR：${runtime.expectedJarPath}` : ''}`);
@@ -316,7 +329,7 @@ class ProcessManager extends EventEmitter {
       this.beginResolver(id, runtime);
     }
 
-    const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+    const decoders = { stdout: createConsoleDecoder(outputEncoding), stderr: createConsoleDecoder(outputEncoding) };
     const pending = { stdout: '', stderr: '' };
     const emitLine = (line: string, stream: ConsoleStream) => {
       if (!line) return;
@@ -347,6 +360,8 @@ class ProcessManager extends EventEmitter {
       this.emit(`exit:${id}`, { code, signal });
       this.recordHistory(id, { at: Date.now(), cpu: 0, memory: 0 });
       if (this.runtimes.get(id) === runtime) this.runtimes.delete(id);
+      // Remove the runtime before Discord updates the channel topic so the topic immediately shows stopped.
+      discordBridge.onProcessExited(id, code, signal);
     });
     child.on('error', (error) => this.appendLog(id, runtime, `[${new Date().toISOString()}] [ERR] ${error.message}`));
     return { pid: child.pid, javaPid: runtime.trackedJavaPid, jarPath: runtime.expectedJarPath, directJava: Boolean(java) };
@@ -404,8 +419,14 @@ class ProcessManager extends EventEmitter {
       this.recordHistory(id, { at: Date.now(), cpu: 0, memory: 0 });
       this.runtimes.delete(id);
       this.emit(`exit:${id}`, { code: null, signal: 'SIGKILL' });
+      discordBridge.onProcessExited(id, null, 'SIGKILL');
     }
     return true;
+  }
+
+  private writeCommand(runtime: Runtime, command: string) {
+    const payload = encodeConsoleInput(`${command}\n`, runtime.inputEncoding);
+    runtime.process.stdin.write(payload);
   }
 
   async stop(id: number, timeoutMs = 15000) {
@@ -413,7 +434,7 @@ class ProcessManager extends EventEmitter {
     if (!runtime) return false;
     runtime.stopping = true;
     this.pushSystemLog(id, runtime, '已送出 Minecraft stop 指令，等待世界存檔與正常關閉…');
-    try { runtime.process.stdin.write('stop\n'); }
+    try { this.writeCommand(runtime, 'stop'); }
     catch { return this.forceStop(id); }
 
     const exited = await this.waitForRuntimeExit(id, runtime, timeoutMs);
@@ -424,17 +445,110 @@ class ProcessManager extends EventEmitter {
     return true;
   }
 
-  async restart(id: number, directory: string, command: string) {
+  async restart(id: number, directory: string, command: string, encodingSettings: Partial<ConsoleEncodingSettings> = {}) {
     await this.stop(id);
     await sleep(800);
-    return this.start(id, directory, command);
+    return this.start(id, directory, command, encodingSettings);
   }
 
   command(id: number, command: string) {
     const runtime = this.runtimes.get(id);
     if (!runtime) throw new Error('Instance is not running');
     this.appendLog(id, runtime, `[${new Date().toISOString()}] [COMMAND] > ${command}`);
-    runtime.process.stdin.write(`${command}\n`);
+    this.writeCommand(runtime, command);
+  }
+
+  /**
+   * Register the listener before writing the command so fast console responses are not missed.
+   * Used by Discord integration for the read-only `players` command.
+   */
+  async commandAndWait(id: number, command: string, predicate: (entry: string) => boolean, timeoutMs = 4000): Promise<string | null> {
+    if (!this.runtimes.has(id)) throw new Error('Instance is not running');
+    return new Promise<string | null>((resolve, reject) => {
+      const eventName = `log:${id}`;
+      let timer: NodeJS.Timeout | null = null;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        this.off(eventName, listener);
+      };
+      const listener = (entry: string) => {
+        try {
+          if (!predicate(entry)) return;
+          cleanup();
+          resolve(entry);
+        } catch (error) {
+          cleanup();
+          reject(error);
+        }
+      };
+      this.on(eventName, listener);
+      timer = setTimeout(() => {
+        cleanup();
+        resolve(null);
+      }, Math.max(250, timeoutMs));
+      try { this.command(id, command); }
+      catch (error) {
+        cleanup();
+        reject(error);
+      }
+    });
+  }
+
+
+  /**
+   * Collect several matching console lines after a command. TPS commands from Forge and
+   * NeoForge can emit one line per dimension plus an overall summary, so returning only
+   * the first line would hide the useful result.
+   */
+  async commandAndCollect(
+    id: number,
+    command: string,
+    predicate: (entry: string) => boolean,
+    timeoutMs = 5500,
+    quietMs = 700,
+    maxLines = 20,
+  ): Promise<string[]> {
+    if (!this.runtimes.has(id)) throw new Error('Instance is not running');
+    return new Promise<string[]>((resolve, reject) => {
+      const eventName = `log:${id}`;
+      const entries: string[] = [];
+      let hardTimer: NodeJS.Timeout | null = null;
+      let quietTimer: NodeJS.Timeout | null = null;
+      let settled = false;
+      const cleanup = () => {
+        if (hardTimer) clearTimeout(hardTimer);
+        if (quietTimer) clearTimeout(quietTimer);
+        this.off(eventName, listener);
+      };
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(entries);
+      };
+      const listener = (entry: string) => {
+        try {
+          if (!predicate(entry)) return;
+          entries.push(entry);
+          if (entries.length >= Math.max(1, maxLines)) return finish();
+          if (quietTimer) clearTimeout(quietTimer);
+          quietTimer = setTimeout(finish, Math.max(150, quietMs));
+        } catch (error) {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        }
+      };
+      this.on(eventName, listener);
+      hardTimer = setTimeout(finish, Math.max(500, timeoutMs));
+      try { this.command(id, command); }
+      catch (error) {
+        settled = true;
+        cleanup();
+        reject(error);
+      }
+    });
   }
 
   logs(id: number) { return this.consoleSessions.get(id)?.lines ?? []; }
@@ -473,6 +587,16 @@ class ProcessManager extends EventEmitter {
     };
   }
 
+  /** Prefer the Minecraft Java PID creation time; fall back to the panel launch timestamp until Java is detected. */
+  private runtimeUptime(runtime: Runtime, creationTimeMs: number | null = runtime.trackedJavaCreationTimeMs) {
+    const now = Date.now();
+    const javaStartedAt = Number(creationTimeMs);
+    const startedAt = Number.isFinite(javaStartedAt) && javaStartedAt > 0 && javaStartedAt <= now + 2_000
+      ? javaStartedAt
+      : runtime.startedAt;
+    return Math.max(0, now - startedAt);
+  }
+
   private cpuPercentage(runtime: Runtime, pid: number, cpuTime100ns: number | null | undefined) {
     if (!Number.isFinite(cpuTime100ns)) return { cpu: 0, warm: true };
     const now = Date.now();
@@ -490,7 +614,7 @@ class ProcessManager extends EventEmitter {
     const runtime = this.runtimes.get(id);
     if (!runtime) return this.emptyStatus(false);
     const rootPid = runtime.process.pid ?? null;
-    const uptime = Date.now() - runtime.startedAt;
+    let uptime = this.runtimeUptime(runtime);
     if (!rootPid) return this.capture(id, this.emptyStatus(true, uptime, null));
 
     try {
@@ -519,6 +643,7 @@ class ProcessManager extends EventEmitter {
       if (!row || !isJavaProcess(row)) return this.capture(id, { ...this.emptyStatus(true, uptime, rootPid), jarPath: runtime.expectedJarPath });
 
       runtime.trackedJavaCreationTimeMs = row.creationTimeMs ?? runtime.trackedJavaCreationTimeMs;
+      uptime = this.runtimeUptime(runtime, row.creationTimeMs ?? runtime.trackedJavaCreationTimeMs);
       runtime.trackedJavaExecutable = row.executable ?? runtime.trackedJavaExecutable ?? row.name;
       runtime.trackedJavaCommandLine = row.commandLine ?? runtime.trackedJavaCommandLine;
       const measured = this.cpuPercentage(runtime, row.pid, row.cpuTime100ns);

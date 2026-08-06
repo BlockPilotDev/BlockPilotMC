@@ -29,6 +29,7 @@ function Get-Text {
         en = @{
             Installing = '[INFO] Installing project dependencies. Detailed output is being written to:'
             Success = '[INFO] Project dependencies were installed successfully.'
+            RequiredMissing = '[ERROR] A required runtime dependency is still missing after npm ci: iconv-lite.'
             Failed = '[ERROR] npm ci failed.'
             Log = '[INFO] Full installation log:'
             NativeTitle = '[INFO] A native Node.js package attempted to compile from source.'
@@ -48,6 +49,7 @@ function Get-Text {
         'zh-TW' = @{
             Installing = '[資訊] 正在安裝專案相依套件，完整輸出會保存到：'
             Success = '[資訊] 專案相依套件安裝完成。'
+            RequiredMissing = '[錯誤] npm ci 完成後仍缺少必要執行相依套件：iconv-lite。'
             Failed = '[錯誤] npm ci 執行失敗。'
             Log = '[資訊] 完整安裝紀錄：'
             NativeTitle = '[資訊] 有原生 Node.js 套件嘗試從原始碼編譯。'
@@ -67,6 +69,7 @@ function Get-Text {
         'zh-CN' = @{
             Installing = '[信息] 正在安装项目依赖，完整输出会保存到：'
             Success = '[信息] 项目依赖安装完成。'
+            RequiredMissing = '[错误] npm ci 完成后仍缺少必要运行依赖：iconv-lite。'
             Failed = '[错误] npm ci 执行失败。'
             Log = '[信息] 完整安装日志：'
             NativeTitle = '[信息] 有原生 Node.js 软件包尝试从源代码编译。'
@@ -176,6 +179,19 @@ if ($InstallExitCode -ne 0) {
     Write-Host (Get-Text 'Tail')
     Get-Content $InstallLog -Tail 24 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "       $_" }
     exit $InstallExitCode
+}
+
+
+
+# Verify dependencies used directly by BlockPilotMC source code before reporting success.
+$NodeCommand = Get-Command node.exe -ErrorAction SilentlyContinue
+if (-not $NodeCommand) { $NodeCommand = Get-Command node -ErrorAction Stop }
+$VerifyProcess = Start-Process -FilePath $NodeCommand.Source -ArgumentList @('-e', "require.resolve('iconv-lite')") -WorkingDirectory $ProjectRoot -NoNewWindow -Wait -PassThru
+if ($VerifyProcess.ExitCode -ne 0) {
+    Write-Host (Get-Text 'RequiredMissing') -ForegroundColor Red
+    Write-Host (Get-Text 'Log')
+    Write-Host "       $InstallLog"
+    exit 1
 }
 
 Write-Host (Get-Text 'Success') -ForegroundColor Green

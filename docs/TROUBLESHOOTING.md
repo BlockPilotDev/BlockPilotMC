@@ -30,7 +30,7 @@ ss -lntp | grep ':8787'
 runtime/install/npm-install.log
 ```
 
-BlockPilotMC v1.0.2 使用含 Windows x64 預編譯檔的 `better-sqlite3` 13.0.2。一般 Windows 10/11 x64、Node.js 22–26 不應進入本機編譯。若日誌仍出現 `node-gyp rebuild`、`Could not find any Python installation` 或 `find VS`：
+BlockPilotMC v1.0.4 使用含 Windows x64 預編譯檔的 `better-sqlite3` 13.0.2。一般 Windows 10/11 x64、Node.js 22–26 不應進入本機編譯。若日誌仍出現 `node-gyp rebuild`、`Could not find any Python installation` 或 `find VS`：
 
 1. 確認使用 x64 版 Node.js，而不是 32 位元或非標準架構版本。
 2. 刪除可能殘留的舊相依套件後重新執行語言啟動檔：

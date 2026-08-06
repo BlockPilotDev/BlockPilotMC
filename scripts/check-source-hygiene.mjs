@@ -90,11 +90,23 @@ for (const relative of ['Start-BlockPilot-EN.bat', 'Start-BlockPilot-TW.bat', 'S
   if (!/WEB/i.test(launcher) || !/api\/health/i.test(launcher)) failures.push(`${relative} 缺少 WEB 控制台或 API 就緒檢查`);
 }
 
+const launcherLocales = new Map([
+  ['Start-BlockPilot-EN.bat', 'en'],
+  ['Start-BlockPilot-TW.bat', 'zh-TW'],
+  ['Start-BlockPilot-ZH.bat', 'zh-CN'],
+]);
+for (const [relative, locale] of launcherLocales) {
+  const launcher = fs.readFileSync(path.join(root, relative), 'utf8');
+  if (!launcher.includes(`Start-BlockPilot-API.cmd" ${locale}`)) failures.push(`${relative} 未將 ${locale} 傳入 API 控制台`);
+}
+
 
 /** API 輔助啟動器必須直接執行 app.js，且 API 預設不得輸出高頻成功輪詢紀錄。 */
 const windowsApiLauncher = fs.readFileSync(path.join(root, 'scripts/windows/Start-BlockPilot-API.cmd'), 'utf8');
 const apiEntrySource = fs.readFileSync(path.join(root, 'apps/api/src/index.ts'), 'utf8');
 if (!/node app\.js/i.test(windowsApiLauncher)) failures.push('Windows API 控制台未直接啟動 app.js');
+if (!windowsApiLauncher.includes('BLOCKPILOT_LOCALE=%~1')) failures.push('Windows API 控制台未接收語言參數');
+if (!fs.readFileSync(path.join(root, 'app.js'), 'utf8').includes('BLOCKPILOT_LOCALE')) failures.push('app.js 未依啟動器語言切換 API 訊息');
 if (!apiEntrySource.includes('disableRequestLogging: true')) failures.push('API 未停用高頻預設請求紀錄');
 if (!apiEntrySource.includes("request.url.split('?', 1)[0]")) failures.push('API 重要請求紀錄未移除查詢字串');
 

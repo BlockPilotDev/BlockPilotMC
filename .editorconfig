@@ -12,5 +12,10 @@ trim_trailing_whitespace = true
 [*.md]
 trim_trailing_whitespace = false
 
-[*.{bat,ps1}]
+[*.{bat,cmd}]
+charset = utf-8
+end_of_line = crlf
+
+[*.ps1]
+charset = utf-8-bom
 end_of_line = crlf

@@ -81,6 +81,41 @@ CREATE TABLE IF NOT EXISTS panel_settings (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS discord_integrations (
+  instance_id INTEGER PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  webhook_secret TEXT,
+  display_name TEXT NOT NULL DEFAULT 'BlockPilotMC',
+  notify_server_status INTEGER NOT NULL DEFAULT 1,
+  notify_player_join_leave INTEGER NOT NULL DEFAULT 1,
+  notify_player_chat INTEGER NOT NULL DEFAULT 1,
+  notify_warnings INTEGER NOT NULL DEFAULT 0,
+  bot_enabled INTEGER NOT NULL DEFAULT 0,
+  bot_token_secret TEXT,
+  bot_guild_id TEXT NOT NULL DEFAULT '',
+  bot_channel_id TEXT NOT NULL DEFAULT '',
+  relay_discord_to_minecraft INTEGER NOT NULL DEFAULT 0,
+  allow_remote_commands INTEGER NOT NULL DEFAULT 0,
+  command_prefix TEXT NOT NULL DEFAULT '!bp',
+  allowed_role_ids TEXT NOT NULL DEFAULT '',
+  allowed_user_ids TEXT NOT NULL DEFAULT '',
+  enabled_commands_json TEXT,
+  detected_commands_json TEXT,
+  command_analysis_at TEXT,
+  command_defaults_version INTEGER NOT NULL DEFAULT 0,
+  channel_topic_enabled INTEGER NOT NULL DEFAULT 0,
+  channel_topic_interval_seconds INTEGER NOT NULL DEFAULT 30,
+  channel_topic_last_updated_at TEXT,
+  channel_topic_last_error TEXT,
+  bot_state TEXT NOT NULL DEFAULT 'disabled',
+  bot_user_tag TEXT,
+  bot_last_connected_at TEXT,
+  bot_last_error TEXT,
+  last_sent_at TEXT,
+  last_error TEXT,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(instance_id) REFERENCES instances(id) ON DELETE CASCADE
+);
 `);
 
 
@@ -93,6 +128,10 @@ ensureColumn('instances', 'core_type', "TEXT NOT NULL DEFAULT 'custom'");
 ensureColumn('instances', 'minecraft_version', 'TEXT');
 ensureColumn('instances', 'memory_mb', 'INTEGER');
 ensureColumn('instances', 'server_port', 'INTEGER');
+ensureColumn('instances', 'input_encoding', "TEXT NOT NULL DEFAULT 'utf8'");
+ensureColumn('instances', 'output_encoding', "TEXT NOT NULL DEFAULT 'utf8'");
+db.prepare(`UPDATE instances SET input_encoding='utf8' WHERE input_encoding NOT IN ('utf8','utf16','gbk','gb2312','gb18030','big5','big5hkscs','shift_jis')`).run();
+db.prepare(`UPDATE instances SET output_encoding='utf8' WHERE output_encoding NOT IN ('utf8','utf16','gbk','gb2312','gb18030','big5','big5hkscs','shift_jis')`).run();
 ensureColumn('instances', 'auto_backup_enabled', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('instances', 'auto_backup_interval_minutes', 'INTEGER NOT NULL DEFAULT 60');
 ensureColumn('instances', 'auto_backup_retention', 'INTEGER NOT NULL DEFAULT 24');
@@ -106,6 +145,40 @@ ensureColumn('users', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('users', 'updated_at', 'TEXT');
 ensureColumn('users', 'session_duration_minutes', 'INTEGER NOT NULL DEFAULT 720');
 ensureColumn('users', 'idle_timeout_minutes', 'INTEGER NOT NULL DEFAULT 30');
+ensureColumn('discord_integrations', 'bot_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('discord_integrations', 'bot_token_secret', 'TEXT');
+ensureColumn('discord_integrations', 'bot_guild_id', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('discord_integrations', 'bot_channel_id', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('discord_integrations', 'relay_discord_to_minecraft', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('discord_integrations', 'allow_remote_commands', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('discord_integrations', 'command_prefix', "TEXT NOT NULL DEFAULT '!bp'");
+ensureColumn('discord_integrations', 'allowed_role_ids', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('discord_integrations', 'allowed_user_ids', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('discord_integrations', 'enabled_commands_json', 'TEXT');
+ensureColumn('discord_integrations', 'detected_commands_json', 'TEXT');
+ensureColumn('discord_integrations', 'command_analysis_at', 'TEXT');
+ensureColumn('discord_integrations', 'command_defaults_version', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('discord_integrations', 'channel_topic_enabled', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('discord_integrations', 'channel_topic_interval_seconds', 'INTEGER NOT NULL DEFAULT 30');
+ensureColumn('discord_integrations', 'channel_topic_last_updated_at', 'TEXT');
+ensureColumn('discord_integrations', 'channel_topic_last_error', 'TEXT');
+ensureColumn('discord_integrations', 'bot_state', "TEXT NOT NULL DEFAULT 'disabled'");
+ensureColumn('discord_integrations', 'bot_user_tag', 'TEXT');
+ensureColumn('discord_integrations', 'bot_last_connected_at', 'TEXT');
+ensureColumn('discord_integrations', 'bot_last_error', 'TEXT');
+
+// v1.0.4 adds TP to the recommended default command set. Apply it once to
+// existing Discord command selections without re-enabling it after an administrator later disables it.
+for (const row of db.prepare('SELECT instance_id, enabled_commands_json FROM discord_integrations WHERE command_defaults_version < 1').all() as Array<{ instance_id: number; enabled_commands_json: string | null }>) {
+  let updated = row.enabled_commands_json;
+  if (updated) {
+    try {
+      const commands = JSON.parse(updated);
+      if (Array.isArray(commands) && !commands.includes('tp')) updated = JSON.stringify([...commands, 'tp']);
+    } catch { /* Preserve malformed legacy data; normal settings validation will repair it when saved. */ }
+  }
+  db.prepare('UPDATE discord_integrations SET enabled_commands_json=?, command_defaults_version=1 WHERE instance_id=?').run(updated, row.instance_id);
+}
 
 // Remove long-expired or revoked sessions so the local database stays compact.
 db.prepare('DELETE FROM auth_sessions WHERE expires_at_ms < ? OR (revoked_at_ms IS NOT NULL AND revoked_at_ms < ?)').run(Date.now() - 86_400_000, Date.now() - 86_400_000);

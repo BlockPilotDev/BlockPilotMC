@@ -1,12 +1,12 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.2
+REM BlockPilot Minecraft Panel v1.0.4
 REM 功能说明：检查 npm、安装依赖、构建项目，并将 WEB 与 API 控制台分开显示。
 REM 维护原则：分离控制台的启动流程如有调整，必须同步更新公开文档。
 
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title BlockPilotMC WEB v1.0.2 - 中文简体
+title BlockPilotMC WEB - 中文简体
 cd /d "%~dp0"
 set "PANEL_PORT=8787"
 
@@ -29,6 +29,11 @@ if not defined CURRENT_LOCK_HASH (
 set "SAVED_LOCK_HASH="
 if exist ".blockpilot-npm-lock.sha256" set /p SAVED_LOCK_HASH=<".blockpilot-npm-lock.sha256"
 if /I not "!CURRENT_LOCK_HASH!"=="!SAVED_LOCK_HASH!" set "NEED_INSTALL=1"
+REM Reinstall when a required runtime dependency is missing, even if the saved lock hash matches.
+if "!NEED_INSTALL!"=="0" (
+  node -e "require.resolve('iconv-lite')" >nul 2>&1
+  if errorlevel 1 set "NEED_INSTALL=1"
+)
 if "!NEED_INSTALL!"=="1" (
   echo [信息] 正在准备项目依赖...
   powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\windows\Install-Dependencies.ps1" -Locale "zh-CN"
@@ -88,7 +93,7 @@ if not exist "scripts\windows\Start-BlockPilot-API.cmd" (
 REM The previous API health check intentionally returns ERRORLEVEL 1 when no API is running.
 REM START can preserve that old value even after opening the console successfully, so clear it first.
 "%ComSpec%" /d /c exit 0
-start "BlockPilotMC API v1.0.2" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd"
+start "BlockPilotMC API - 中文简体" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd" zh-CN
 if errorlevel 1 (
   echo [错误] 无法打开独立 API 控制台。
   exit /b 1
@@ -130,7 +135,7 @@ exit /b 0
 
 :PrintHeader
 echo ============================================================
-echo   BlockPilot Minecraft Panel v1.0.2
+echo   BlockPilotMC v1.0.4
 echo   WEB 启动控制台 - 中文简体
 echo ============================================================
 echo.

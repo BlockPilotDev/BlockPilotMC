@@ -2,7 +2,7 @@
 
 ## 目前狀態：暫停規劃
 
-BlockPilotMC 已暫停新增 CurseForge API Key 與官方 API 整合的規劃。v1.0.2 不提供 API Key 輸入欄位、環境變數或內建金鑰，也不會在背景呼叫 CurseForge 官方 API。
+BlockPilotMC 已暫停新增 CurseForge API Key 與官方 API 整合的規劃。v1.0.4 不提供 API Key 輸入欄位、環境變數或內建金鑰，也不會在背景呼叫 CurseForge 官方 API。
 
 目前仍保留下列不需要 API Key 的使用方式：
 

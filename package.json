@@ -1,6 +1,6 @@
 {
   "name": "blockpilot-panel",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "private": true,
   "type": "module",
   "description": "Self-hosted Minecraft Java Edition server management panel for Windows and Linux",
@@ -17,11 +17,13 @@
     "reset-admin": "node scripts/reset-admin.mjs",
     "setup-env": "node scripts/setup-env.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
-    "verify": "npm run lint && npm run check:i18n && npm run check:ui && npm run check:network && npm run check:source && npm run check:deps && npm run build",
+    "verify": "npm run lint && npm run check:i18n && npm run check:ui && npm run check:network && npm run check:windows && npm run check:source && npm run check:discord && npm run check:deps && npm run build",
     "check:ui": "node scripts/check-ui-basics.mjs",
     "check:network": "node scripts/check-network-config.mjs",
     "check:source": "node scripts/check-source-hygiene.mjs",
-    "check:deps": "node scripts/check-dependencies.mjs"
+    "check:deps": "node scripts/check-dependencies.mjs",
+    "check:discord": "node scripts/check-discord.mjs",
+    "check:windows": "node scripts/check-windows-line-endings.mjs"
   },
   "devDependencies": {},
   "engines": {

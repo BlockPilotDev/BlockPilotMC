@@ -5,6 +5,8 @@
  * 維護原則：修改功能時同步更新相關註解，避免註解與實際行為不一致。
  */
 
+export type ConsoleEncoding = 'utf8' | 'utf16' | 'gbk' | 'gb2312' | 'gb18030' | 'big5' | 'big5hkscs' | 'shift_jis';
+
 export type MetricPoint = {
   at: number;
   cpu: number;
@@ -38,6 +40,8 @@ export type Instance = {
   coreType?: string;
   minecraftVersion?: string | null;
   memoryMb?: number | null;
+  inputEncoding?: ConsoleEncoding;
+  outputEncoding?: ConsoleEncoding;
   serverPort?: number | null;
   autoBackupEnabled?: number | boolean;
   autoBackupIntervalMinutes?: number;
@@ -473,4 +477,102 @@ export type AdminPanelSettings = PublicPanelSettings & {
   effectiveBindIp: string;
   availableIpv4: string[];
   restartRequired: boolean;
+};
+
+/** Discord integration response and per-instance bridge settings. */
+export type DiscordBotState = 'disabled' | 'disconnected' | 'connecting' | 'connected' | 'error';
+
+
+export type DiscordCommandKey = string;
+export type DiscordCommandRisk = 'read-only' | 'server-control' | 'world-control' | 'player-control';
+export type DiscordCommandCategory = 'panel-query' | 'panel-control' | 'minecraft-console';
+export type DiscordCommandDescriptor = {
+  key: DiscordCommandKey;
+  label: string;
+  description: string;
+  usage: string;
+  category: DiscordCommandCategory;
+  risk: DiscordCommandRisk;
+  available: boolean;
+  reason: string;
+  requiresRunning: boolean;
+  detectedCommand: string | null;
+  recommended: boolean;
+  dynamic?: boolean;
+  source?: string;
+};
+export type DiscordCommandAnalysis = {
+  analyzedAt: string;
+  software: string;
+  softwareLabel: string;
+  detectedBy: string;
+  evidence: string[];
+  commands: DiscordCommandDescriptor[];
+};
+
+export type DiscordIntegrationSettings = {
+  instanceId: number;
+  instanceName: string;
+  enabled: boolean;
+  configured: boolean;
+  webhookHint: string | null;
+  displayName: string;
+  notifyServerStatus: boolean;
+  notifyPlayerJoinLeave: boolean;
+  notifyPlayerChat: boolean;
+  notifyWarnings: boolean;
+  botEnabled: boolean;
+  botConfigured: boolean;
+  botTokenHint: string | null;
+  botGuildId: string;
+  botChannelId: string;
+  relayDiscordToMinecraft: boolean;
+  allowRemoteCommands: boolean;
+  commandPrefix: string;
+  allowedRoleIds: string;
+  allowedUserIds: string;
+  enabledCommands: DiscordCommandKey[];
+  commandAnalysis: DiscordCommandAnalysis;
+  commandAnalysisAt: string | null;
+  channelTopicEnabled: boolean;
+  channelTopicIntervalSeconds: 15 | 30 | 60;
+  channelTopicLastUpdatedAt: string | null;
+  channelTopicLastError: string | null;
+  serverSoftware: string;
+  serverSoftwareLabel: string;
+  serverSoftwareDetectedBy: string;
+  tpsSupported: boolean;
+  tpsCommand: string | null;
+  botState: DiscordBotState;
+  botUserTag: string | null;
+  botLastConnectedAt: string | null;
+  botLastError: string | null;
+  lastSentAt: string | null;
+  lastError: string | null;
+};
+
+export type DiscordIntegrationResponse = {
+  version: '1.0.4';
+  direction: 'bidirectional';
+  integrations: DiscordIntegrationSettings[];
+};
+
+export type DiscordSecretRevealResponse = {
+  field: 'webhookUrl' | 'botToken';
+  value: string;
+};
+
+
+export type DiscordTpsResult = {
+  supported: boolean;
+  running: boolean;
+  software: string;
+  softwareLabel: string;
+  detectedBy: string;
+  command: string | null;
+  currentTps: number | null;
+  mspt: number | null;
+  lines: string[];
+  checkedAt: string;
+  message: string;
 };
