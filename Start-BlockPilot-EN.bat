@@ -68,11 +68,7 @@ echo.
 echo [INFO] The WEB interface is ready:
 echo   !PANEL_URL!
 echo [INFO] API messages are shown only in the separate API console.
-echo [INFO] You may close this WEB window after the browser opens; the API will keep running.
-echo [INFO] To stop BlockPilotMC, press Ctrl+C in the API console.
-start "" "!PANEL_URL!"
-echo.
-pause
+start "" "!PANEL_URL!" >nul 2>&1
 exit /b 0
 
 :ReadPanelPort
@@ -89,6 +85,9 @@ if not exist "scripts\windows\Start-BlockPilot-API.cmd" (
   echo [ERROR] scripts\windows\Start-BlockPilot-API.cmd was not found.
   exit /b 1
 )
+REM The previous API health check intentionally returns ERRORLEVEL 1 when no API is running.
+REM START can preserve that old value even after opening the console successfully, so clear it first.
+"%ComSpec%" /d /c exit 0
 start "BlockPilotMC API v1.0.2" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd"
 if errorlevel 1 (
   echo [ERROR] The separate API console could not be opened.

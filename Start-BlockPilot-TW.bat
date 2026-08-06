@@ -68,11 +68,7 @@ echo.
 echo [資訊] WEB 介面已就緒：
 echo   !PANEL_URL!
 echo [資訊] API 訊息只會顯示在獨立的 API 控制台。
-echo [資訊] 瀏覽器開啟後可關閉此 WEB 視窗，API 仍會繼續運行。
-echo [資訊] 若要停止 BlockPilotMC，請在 API 控制台按 Ctrl+C。
-start "" "!PANEL_URL!"
-echo.
-pause
+start "" "!PANEL_URL!" >nul 2>&1
 exit /b 0
 
 :ReadPanelPort
@@ -89,6 +85,9 @@ if not exist "scripts\windows\Start-BlockPilot-API.cmd" (
   echo [錯誤] 找不到 scripts\windows\Start-BlockPilot-API.cmd。
   exit /b 1
 )
+REM The previous API health check intentionally returns ERRORLEVEL 1 when no API is running.
+REM START can preserve that old value even after opening the console successfully, so clear it first.
+"%ComSpec%" /d /c exit 0
 start "BlockPilotMC API v1.0.2" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd"
 if errorlevel 1 (
   echo [錯誤] 無法開啟獨立 API 控制台。
