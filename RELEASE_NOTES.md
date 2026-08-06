@@ -32,6 +32,7 @@ BlockPilotMC v1.0.2 is a maintenance release of the self-hosted Minecraft Java s
 - Fixed a Windows launcher false error where the API console opened successfully but the WEB launcher still reported that the separate API console could not be opened.
 - Windows WEB launcher windows now close automatically after opening the panel, without showing a `Press any key to continue` prompt.
 - Routine successful dashboard polling is no longer printed to the API console; failed and slow requests remain visible.
+- Improved live-console text selection contrast so selected log text remains readable in both light and dark themes.
 
 ## Platforms and startup
 

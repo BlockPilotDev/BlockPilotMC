@@ -3927,3 +3927,24 @@ body::after {
   filter: grayscale(.25);
   opacity: .58;
 }
+
+/* Keep selected live-console text readable in both light and dark themes.
+ * The console uses a permanently dark surface, so it must not inherit the
+ * light-theme page text color while the user is selecting log output. */
+.console-output::selection,
+.console-output *::selection,
+:root[data-ui='block-grid'] .console-output::selection,
+:root[data-ui='block-grid'] .console-output *::selection {
+  background: #2f80c9 !important;
+  color: #ffffff !important;
+  text-shadow: none;
+}
+
+.console-output::-moz-selection,
+.console-output *::-moz-selection,
+:root[data-ui='block-grid'] .console-output::-moz-selection,
+:root[data-ui='block-grid'] .console-output *::-moz-selection {
+  background: #2f80c9 !important;
+  color: #ffffff !important;
+  text-shadow: none;
+}
