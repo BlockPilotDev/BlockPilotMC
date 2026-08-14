@@ -24,7 +24,7 @@ Start-BlockPilot.bat      啟動時選擇語言
 
 ### Windows 原生模組備援工具
 
-BlockPilotMC v1.0.4 使用 `better-sqlite3` 13.0.2。在支援的 Windows x64 與 Node.js 22–26 環境中，npm 應直接取得套件提供的預編譯檔，正常情況不必另外安裝 Python 或 C++ 編譯器。
+BlockPilotMC v1.0.5 使用 `better-sqlite3` 13.0.2。在支援的 Windows x64 與 Node.js 22–26 環境中，npm 應直接取得套件提供的預編譯檔，正常情況不必另外安裝 Python 或 C++ 編譯器。
 
 如果下載的套件不適用於目前架構、快取損壞，或 npm 仍嘗試執行 `node-gyp`，啟動器會停止安裝並顯示簡短指引。此時才需要：
 
@@ -57,10 +57,10 @@ npm start
 
 ## Ubuntu / Debian 一行安裝
 
-以下指令會安裝必要套件、Node.js 22、Java 21，下載 v1.0.4，完成建置並註冊為 systemd 服務：
+以下指令會安裝必要套件、Node.js 22、Java 21，下載 v1.0.5，完成建置並註冊為 systemd 服務：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.4/scripts/install-ubuntu.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/BlockPilotDev/BlockPilotMC/v1.0.5/scripts/install-ubuntu.sh | sudo bash
 ```
 
 安裝完成後：
@@ -83,7 +83,7 @@ http://192.168.1.50:8787
 先下載或 clone 專案，並進入含有 `package.json` 的根目錄：
 
 ```bash
-git clone --branch v1.0.4 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
+git clone --branch v1.0.5 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
 cd BlockPilotMC
 npm ci
 chmod +x start-linux.sh
@@ -105,7 +105,7 @@ chmod +x start-linux.sh
 ```bash
 sudo dnf install -y nodejs npm gcc-c++ make python3 java-21-openjdk-headless git
 
-git clone --branch v1.0.4 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
+git clone --branch v1.0.5 --depth 1 https://github.com/BlockPilotDev/BlockPilotMC.git
 cd BlockPilotMC
 npm ci
 chmod +x start-linux.sh
@@ -211,3 +211,10 @@ sudo systemctl restart blockpilot
 ## Docker
 
 Docker 使用方式請參閱 [DOCKER.md](DOCKER.md)。
+
+
+## 執行中安裝 Java
+
+BlockPilotMC 不需要在 Java 安裝後重新啟動。Windows 版每次系統診斷與伺服器啟動時會重新讀取目前使用者／系統的 `PATH` 與 `JAVA_HOME`，並重新掃描常見 JDK 安裝目錄。
+
+因此若新增伺服器畫面顯示「未偵測到 Java」，可保持 BlockPilotMC 開啟，完成 Java 安裝後等待約 4 秒；畫面會自動更新。作者提供的 `startserver.bat` 等啟動腳本也會在執行當下取得更新後的 Java 環境。

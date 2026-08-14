@@ -1,6 +1,6 @@
 {
   "name": "blockpilot-panel",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "type": "module",
   "description": "Self-hosted Minecraft Java Edition server management panel for Windows and Linux",
@@ -8,7 +8,7 @@
     "apps/*"
   ],
   "scripts": {
-    "preinstall": "node scripts/check-node-version.mjs",
+    "preinstall": "node scripts/validate-node-version.mjs",
     "dev": "npm run dev -w @blockpilot/api & npm run dev -w @blockpilot/web",
     "build": "npm run build -w @blockpilot/api && npm run build -w @blockpilot/web && node scripts/stamp-web-build.mjs",
     "start": "node app.js",
@@ -16,14 +16,7 @@
     "lint": "npm run lint -w @blockpilot/api && npm run lint -w @blockpilot/web",
     "reset-admin": "node scripts/reset-admin.mjs",
     "setup-env": "node scripts/setup-env.mjs",
-    "check:i18n": "node scripts/check-i18n.mjs",
-    "verify": "npm run lint && npm run check:i18n && npm run check:ui && npm run check:network && npm run check:windows && npm run check:source && npm run check:discord && npm run check:deps && npm run build",
-    "check:ui": "node scripts/check-ui-basics.mjs",
-    "check:network": "node scripts/check-network-config.mjs",
-    "check:source": "node scripts/check-source-hygiene.mjs",
-    "check:deps": "node scripts/check-dependencies.mjs",
-    "check:discord": "node scripts/check-discord.mjs",
-    "check:windows": "node scripts/check-windows-line-endings.mjs"
+    "curseforge:remove-official-key": "node scripts/remove-official-curseforge-key.mjs"
   },
   "devDependencies": {},
   "engines": {

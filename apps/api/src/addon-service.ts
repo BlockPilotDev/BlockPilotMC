@@ -11,9 +11,15 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { config } from './config.js';
+import {
+  analyzeCurseForgeProject, curseForgeFileHash, curseForgeFileLoaders, curseForgeMinecraftVersions, curseForgeReleaseType,
+  getCurseForgeDownloadUrl, getCurseForgeFile, getCurseForgeFiles, getCurseForgeMod, searchCurseForgeProjects,
+  CURSEFORGE_MOD_CLASS_ID, type CurseForgeFile,
+} from './curseforge-service.js';
 
 export type AddonCoreType = 'paper' | 'purpur' | 'folia' | 'velocity' | 'fabric' | 'forge' | 'neoforge' | 'vanilla' | 'modded' | 'custom' | 'auto';
-export type AddonSource = 'modrinth' | 'geysermc';
+export type AddonSource = 'modrinth' | 'curseforge' | 'geysermc';
+export type AddonProvider = 'modrinth' | 'curseforge';
 export type AddonProjectTypeFilter = 'all' | 'plugin' | 'mod';
 export type AddonSearchIndex = 'relevance' | 'downloads' | 'follows' | 'newest' | 'updated';
 
@@ -209,6 +215,47 @@ async function downloadVerified(url: string, target: string, expectedSha512?: st
   }
 }
 
+async function downloadCurseForgeVerified(url: string, target: string, expected: ReturnType<typeof curseForgeFileHash>) {
+  const response = await fetch(url, { headers: { 'User-Agent': config.curseForgeUserAgent }, redirect: 'follow', signal: AbortSignal.timeout(120_000) });
+  if (!response.ok || !response.body) throw new Error(`CurseForge 檔案下載失敗：HTTP ${response.status}`);
+  if (response.url && new URL(response.url).protocol !== 'https:') throw new Error('CurseForge 下載重新導向至不安全網址');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const temporary = `${target}.download-${crypto.randomUUID()}`;
+  const hash = expected ? crypto.createHash(expected.algorithm) : null;
+  const transform = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) { hash?.update(chunk); controller.enqueue(chunk); },
+  });
+  try {
+    await pipeline(Readable.fromWeb(response.body.pipeThrough(transform) as any), fs.createWriteStream(temporary, { flags: 'wx' }));
+    if (expected && hash) {
+      const actual = hash.digest('hex');
+      if (actual.toLowerCase() !== expected.value.toLowerCase()) throw new Error(`CurseForge 檔案 ${expected.algorithm.toUpperCase()} 驗證失敗`);
+    }
+    fs.rmSync(target, { force: true });
+    fs.renameSync(temporary, target);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+function curseForgeCompatibleFile(file: CurseForgeFile, minecraftVersion: string | null, loaders: string[]) {
+  if (!file.isAvailable && file.isAvailable !== undefined) return false;
+  if (!file.fileName.toLowerCase().endsWith('.jar')) return false;
+  if (minecraftVersion && !(file.gameVersions ?? []).includes(minecraftVersion)) return false;
+  const fileLoaders = curseForgeFileLoaders(file);
+  if (fileLoaders.length && !fileLoaders.some((loader) => loaders.includes(loader))) return false;
+  return true;
+}
+
+async function compatibleCurseForgeFiles(projectId: string, minecraftVersion: string | null, loaders: string[]) {
+  const primaryLoader = loaders.find((loader) => ['forge', 'fabric', 'neoforge', 'quilt'].includes(loader)) ?? null;
+  const response = await getCurseForgeFiles(projectId, { gameVersion: minecraftVersion, loader: primaryLoader, pageSize: 50 });
+  return response.data
+    .filter((file) => curseForgeCompatibleFile(file, minecraftVersion, loaders))
+    .sort((a, b) => (a.releaseType ?? 1) - (b.releaseType ?? 1) || Date.parse(b.fileDate ?? '0') - Date.parse(a.fileDate ?? '0'));
+}
+
 function selectFile(version: ModrinthVersion) {
   const candidates = version.files.filter((file) => file.filename.toLowerCase().endsWith('.jar'));
   const selected = candidates.find((file) => file.primary)
@@ -265,10 +312,57 @@ export async function searchAddons(options: {
   limit: number;
   projectType: AddonProjectTypeFilter;
   index: AddonSearchIndex;
+  provider?: AddonProvider;
 }) {
   const directory = safeDirectory(options.directory);
   const profile = loaderProfile(options.coreType);
   if (!profile) throw new Error('此核心目前不支援插件／模組中心');
+  const provider = options.provider ?? 'modrinth';
+  const registry = readRegistry(directory);
+
+  if (provider === 'curseforge') {
+    if (profile.kind !== 'mod') throw new Error('CurseForge 官方 API 搜尋目前只提供 Forge／Fabric／NeoForge 模組伺服器使用');
+    if (options.projectType === 'plugin') throw new Error('CurseForge 來源目前不提供伺服器插件搜尋；請切回 Modrinth');
+    const loader = profile.loaders[0] ?? null;
+    const response = await searchCurseForgeProjects({
+      query: options.query,
+      offset: options.offset,
+      limit: options.limit,
+      index: options.index,
+      classId: CURSEFORGE_MOD_CLASS_ID,
+      gameVersion: options.minecraftVersion,
+      loader,
+    });
+    const installed = new Set(registry.entries.filter((entry) => entry.source === 'curseforge').map((entry) => entry.projectId));
+    return {
+      ...addonCapability(options.coreType, options.minecraftVersion),
+      provider,
+      offset: response.pagination.index,
+      limit: response.pagination.pageSize,
+      total: response.pagination.totalCount,
+      projectType: options.projectType,
+      index: options.index,
+      results: response.data.map((hit) => ({
+        provider,
+        projectId: String(hit.id),
+        slug: hit.slug,
+        title: hit.name,
+        description: hit.summary ?? '',
+        author: hit.authors?.map((author) => author.name).filter(Boolean).join(', ') || '',
+        iconUrl: hit.logo?.thumbnailUrl ?? hit.logo?.url ?? null,
+        downloads: Number(hit.downloadCount ?? 0),
+        follows: Number(hit.thumbsUpCount ?? 0),
+        updatedAt: hit.dateModified ?? hit.dateReleased ?? new Date(0).toISOString(),
+        categories: (hit.categories ?? []).map((category) => category.name ?? category.slug ?? '').filter(Boolean),
+        projectType: 'mod',
+        projectTypes: ['mod'],
+        installed: installed.has(String(hit.id)),
+        serverSide: 'unknown',
+        projectUrl: hit.links?.websiteUrl ?? null,
+        distributionAllowed: hit.allowModDistribution !== false,
+      })),
+    };
+  }
 
   // Search both project families by default. The loader and Minecraft version
   // facets still ensure that only versions usable by this server are shown.
@@ -286,16 +380,17 @@ export async function searchAddons(options: {
     facets: JSON.stringify(facets),
   });
   const response = await fetchJson<{ hits: ModrinthSearchHit[]; offset: number; limit: number; total_hits: number }>(`${MODRINTH_API}/search?${query}`);
-  const registry = readRegistry(directory);
-  const installed = new Set(registry.entries.map((entry) => entry.projectId));
+  const installed = new Set(registry.entries.filter((entry) => entry.source === 'modrinth').map((entry) => entry.projectId));
   return {
     ...addonCapability(options.coreType, options.minecraftVersion),
+    provider,
     offset: response.offset,
     limit: response.limit,
     total: response.total_hits,
     projectType: options.projectType,
     index: selectedIndex,
     results: response.hits.map((hit) => ({
+      provider,
       projectId: hit.project_id,
       slug: hit.slug,
       title: hit.title,
@@ -310,8 +405,29 @@ export async function searchAddons(options: {
       projectTypes: hit.all_project_types ?? [hit.project_type],
       installed: installed.has(hit.project_id),
       serverSide: hit.server_side ?? 'unknown',
+      projectUrl: `https://modrinth.com/${hit.project_type}/${hit.slug}`,
+      distributionAllowed: true,
     })),
   };
+}
+
+export async function analyzeAddonProject(options: {
+  directory: string;
+  coreType: AddonCoreType;
+  minecraftVersion: string | null;
+  projectId: string;
+  provider?: AddonProvider;
+}) {
+  safeDirectory(options.directory);
+  const profile = loaderProfile(options.coreType);
+  if (!profile) throw new Error('此核心目前不支援插件／模組分析');
+  const provider = options.provider ?? 'modrinth';
+  if (provider !== 'curseforge') throw new Error('目前線上模組分析使用 CurseForge 官方 API；請將來源切換為 CurseForge');
+  if (profile.kind !== 'mod') throw new Error('CurseForge 模組分析目前只支援 Fabric／Forge／NeoForge 模組伺服器');
+  return analyzeCurseForgeProject(options.projectId, {
+    minecraftVersion: options.minecraftVersion,
+    loader: profile.loaders[0] ?? null,
+  });
 }
 
 export async function listAddonVersions(options: {
@@ -319,16 +435,58 @@ export async function listAddonVersions(options: {
   coreType: AddonCoreType;
   minecraftVersion: string | null;
   projectId: string;
+  provider?: AddonProvider;
 }) {
   const directory = safeDirectory(options.directory);
   const profile = loaderProfile(options.coreType);
   if (!profile) throw new Error('此核心目前不支援插件／模組版本瀏覽');
+  const provider = options.provider ?? 'modrinth';
+  const registry = readRegistry(directory);
+
+  if (provider === 'curseforge') {
+    if (profile.kind !== 'mod') throw new Error('CurseForge 官方 API 版本瀏覽目前只支援模組伺服器');
+    const [project, compatible] = await Promise.all([
+      getCurseForgeMod(options.projectId),
+      compatibleCurseForgeFiles(options.projectId, options.minecraftVersion, profile.loaders),
+    ]);
+    const current = registry.entries.find((entry) => entry.source === 'curseforge' && entry.projectId === String(project.id)) ?? null;
+    const versions: AddonVersionChoiceInternal[] = compatible.map((file) => ({
+      versionId: String(file.id),
+      name: file.displayName ?? file.fileName,
+      versionNumber: file.displayName ?? file.fileName.replace(/\.jar$/i, ''),
+      versionType: curseForgeReleaseType(file.releaseType),
+      publishedAt: file.fileDate ?? null,
+      gameVersions: curseForgeMinecraftVersions(file),
+      loaders: curseForgeFileLoaders(file).length ? curseForgeFileLoaders(file) : [profile.loaders[0]!],
+      filename: file.fileName,
+      sizeBytes: Number(file.fileLength ?? 0),
+    }));
+    const currentIndex = current ? versions.findIndex((version) => version.versionId === current.versionId) : -1;
+    return {
+      provider,
+      project: {
+        projectId: String(project.id), slug: project.slug, title: project.name, description: project.summary ?? '',
+        iconUrl: project.logo?.thumbnailUrl ?? project.logo?.url ?? null,
+        projectUrl: project.links?.websiteUrl ?? null,
+        distributionAllowed: project.allowModDistribution !== false,
+      },
+      minecraftVersion: options.minecraftVersion,
+      loaders: profile.loaders,
+      currentVersionId: current?.versionId ?? null,
+      currentVersionNumber: current?.versionNumber ?? null,
+      recommendedVersionId: versions[0]?.versionId ?? null,
+      versions: versions.map((version, index) => ({
+        ...version,
+        relation: currentIndex < 0 ? 'available' : index < currentIndex ? 'newer' : index > currentIndex ? 'older' : 'current',
+      })),
+    };
+  }
+
   const [project, compatible] = await Promise.all([
     projectInfo(options.projectId),
     compatibleVersions(options.projectId, options.minecraftVersion, profile.loaders),
   ]);
-  const registry = readRegistry(directory);
-  const current = registry.entries.find((entry) => entry.projectId === project.id) ?? null;
+  const current = registry.entries.find((entry) => entry.source === 'modrinth' && entry.projectId === project.id) ?? null;
   const recommendedVersionId = compatible[0]?.id ?? null;
   const versions = compatible
     .map((version) => {
@@ -353,7 +511,8 @@ export async function listAddonVersions(options: {
     .sort((a, b) => Date.parse(b.publishedAt ?? '0') - Date.parse(a.publishedAt ?? '0'));
   const currentIndex = current ? versions.findIndex((version) => version.versionId === current.versionId) : -1;
   return {
-    project: { projectId: project.id, slug: project.slug, title: project.title, description: project.description ?? '', iconUrl: project.icon_url ?? null },
+    provider,
+    project: { projectId: project.id, slug: project.slug, title: project.title, description: project.description ?? '', iconUrl: project.icon_url ?? null, projectUrl: `https://modrinth.com/project/${project.slug}`, distributionAllowed: true },
     minecraftVersion: options.minecraftVersion,
     loaders: profile.loaders,
     currentVersionId: current?.versionId ?? null,
@@ -485,7 +644,7 @@ async function installModrinthProject(options: {
   fs.rmSync(`${target}.disabled`, { force: true });
 
   const registry = readRegistry(directory);
-  const previous = registry.entries.find((entry) => entry.projectId === project.id);
+  const previous = registry.entries.find((entry) => entry.source === 'modrinth' && entry.projectId === project.id);
   if (previous && previous.relativePath !== relativePath) {
     const previousPath = resolveAddonFile(directory, previous.relativePath);
     fs.rmSync(previousPath, { force: true });
@@ -507,7 +666,7 @@ async function installModrinthProject(options: {
     enabled: true,
     installedAt: new Date().toISOString(),
   };
-  registry.entries = [...registry.entries.filter((item) => item.projectId !== entry.projectId), entry];
+  registry.entries = [...registry.entries.filter((item) => !(item.source === entry.source && item.projectId === entry.projectId)), entry];
   writeRegistry(directory, registry);
 
   const installed = [entry];
@@ -536,14 +695,109 @@ async function installModrinthProject(options: {
   return { installed, warnings };
 }
 
+async function installCurseForgeProject(options: {
+  directory: string;
+  coreType: AddonCoreType;
+  minecraftVersion: string | null;
+  projectId: string;
+  versionId?: string | null;
+  dependency?: boolean;
+  visited?: Set<string>;
+}): Promise<{ installed: AddonRegistryEntry[]; warnings: string[] }> {
+  const directory = safeDirectory(options.directory);
+  const profile = loaderProfile(options.coreType);
+  if (!profile || profile.kind !== 'mod') throw new Error('CurseForge 官方 API 自動安裝目前只支援 Forge／Fabric／NeoForge 模組伺服器');
+  const visitKey = `curseforge:${options.projectId}`;
+  const visited = options.visited ?? new Set<string>();
+  if (visited.has(visitKey)) return { installed: [], warnings: [] };
+  visited.add(visitKey);
+
+  const project = await getCurseForgeMod(options.projectId);
+  if (project.allowModDistribution === false) throw new Error('此模組作者未允許透過第三方 CurseForge API 直接散布檔案');
+
+  let file: CurseForgeFile;
+  if (options.versionId) {
+    file = await getCurseForgeFile(options.projectId, options.versionId);
+    if (String(file.modId) !== String(project.id)) throw new Error('CurseForge 檔案與專案不相符');
+    if (!curseForgeCompatibleFile(file, options.minecraftVersion, profile.loaders)) throw new Error('指定 CurseForge 版本與此伺服器的 Minecraft／Loader 不相容');
+  } else {
+    const compatible = await compatibleCurseForgeFiles(String(project.id), options.minecraftVersion, profile.loaders);
+    if (!compatible.length) throw new Error('找不到與此 Minecraft 版本及 Loader 相容的 CurseForge JAR');
+    file = compatible[0]!;
+  }
+
+  const filename = path.basename(file.fileName);
+  if (filename !== file.fileName || !filename.toLowerCase().endsWith('.jar')) throw new Error('CurseForge 遠端檔名不安全或不是 JAR');
+  const downloadUrl = await getCurseForgeDownloadUrl(project.id, file.id);
+  const targetDirectory = safeChildDirectory(directory, profile.directory, true);
+  const target = path.join(targetDirectory, filename);
+  await downloadCurseForgeVerified(downloadUrl, target, curseForgeFileHash(file));
+  const relativePath = `${profile.directory}/${filename}`;
+  fs.rmSync(`${target}.disabled`, { force: true });
+
+  const registry = readRegistry(directory);
+  const previous = registry.entries.find((entry) => entry.source === 'curseforge' && entry.projectId === String(project.id));
+  if (previous && previous.relativePath !== relativePath) {
+    const previousPath = resolveAddonFile(directory, previous.relativePath);
+    fs.rmSync(previousPath, { force: true });
+    fs.rmSync(`${previousPath}.disabled`, { force: true });
+  }
+  const fileLoaders = curseForgeFileLoaders(file);
+  const entry: AddonRegistryEntry = {
+    projectId: String(project.id),
+    slug: project.slug,
+    title: project.name,
+    versionId: String(file.id),
+    versionNumber: file.displayName ?? file.fileName.replace(/\.jar$/i, ''),
+    filename,
+    relativePath,
+    sha512: null,
+    loader: fileLoaders.find((loader) => profile.loaders.includes(loader)) ?? profile.loaders[0]!,
+    gameVersion: options.minecraftVersion,
+    source: 'curseforge',
+    dependency: Boolean(options.dependency),
+    enabled: true,
+    installedAt: new Date().toISOString(),
+  };
+  registry.entries = [...registry.entries.filter((item) => !(item.source === entry.source && item.projectId === entry.projectId)), entry];
+  writeRegistry(directory, registry);
+
+  const installed = [entry];
+  const warnings: string[] = [];
+  for (const dependency of (file.dependencies ?? []).filter((item) => item.relationType === 3)) {
+    try {
+      const dependencyProject = await getCurseForgeMod(dependency.modId);
+      if (dependencyProject.allowModDistribution === false) {
+        warnings.push(`必要相依 ${dependencyProject.name} 未允許第三方直接散布，請從 CurseForge 手動安裝`);
+        continue;
+      }
+      const result = await installCurseForgeProject({
+        directory,
+        coreType: options.coreType,
+        minecraftVersion: options.minecraftVersion,
+        projectId: String(dependency.modId),
+        versionId: null,
+        dependency: true,
+        visited,
+      });
+      installed.push(...result.installed);
+      warnings.push(...result.warnings);
+    } catch (error: any) {
+      warnings.push(`CurseForge 相依項目安裝失敗：${error.message}`);
+    }
+  }
+  return { installed, warnings };
+}
+
 export async function installAddon(options: {
   directory: string;
   coreType: AddonCoreType;
   minecraftVersion: string | null;
   projectId: string;
   versionId?: string | null;
+  provider?: AddonProvider;
 }) {
-  return installModrinthProject(options);
+  return options.provider === 'curseforge' ? installCurseForgeProject(options) : installModrinthProject(options);
 }
 
 export async function checkAddonUpdates(options: { directory: string; coreType: AddonCoreType; minecraftVersion: string | null }) {
@@ -551,30 +805,48 @@ export async function checkAddonUpdates(options: { directory: string; coreType: 
   const profile = loaderProfile(options.coreType);
   if (!profile) throw new Error('此核心目前不支援插件／模組更新檢查');
   const registry = readRegistry(directory);
-  const updates: Array<{ projectId: string; title: string; currentVersion: string; latestVersion: string; latestVersionId: string }> = [];
-  for (const entry of registry.entries.filter((item) => item.source === 'modrinth')) {
+  const updates: Array<{ source: AddonProvider; projectId: string; title: string; currentVersion: string; latestVersion: string; latestVersionId: string }> = [];
+  for (const entry of registry.entries.filter((item) => item.source === 'modrinth' || item.source === 'curseforge')) {
     try {
-      const versions = await compatibleVersions(entry.projectId, options.minecraftVersion, profile.loaders);
-      const latest = versions[0];
-      if (latest && latest.id !== entry.versionId) {
-        updates.push({ projectId: entry.projectId, title: entry.title, currentVersion: entry.versionNumber, latestVersion: latest.version_number, latestVersionId: latest.id });
+      if (entry.source === 'curseforge') {
+        if (profile.kind !== 'mod') continue;
+        const versions = await compatibleCurseForgeFiles(entry.projectId, options.minecraftVersion, profile.loaders);
+        const latest = versions[0];
+        if (latest && String(latest.id) !== entry.versionId) {
+          updates.push({ source: 'curseforge', projectId: entry.projectId, title: entry.title, currentVersion: entry.versionNumber, latestVersion: latest.displayName ?? latest.fileName.replace(/\.jar$/i, ''), latestVersionId: String(latest.id) });
+        }
+      } else {
+        const versions = await compatibleVersions(entry.projectId, options.minecraftVersion, profile.loaders);
+        const latest = versions[0];
+        if (latest && latest.id !== entry.versionId) {
+          updates.push({ source: 'modrinth', projectId: entry.projectId, title: entry.title, currentVersion: entry.versionNumber, latestVersion: latest.version_number, latestVersionId: latest.id });
+        }
       }
     } catch {
       // A single unavailable project must not break the whole update check.
     }
   }
-  return { updates, checked: registry.entries.filter((item) => item.source === 'modrinth').length };
+  return { updates, checked: registry.entries.filter((item) => item.source === 'modrinth' || item.source === 'curseforge').length };
 }
 
-export async function updateAddon(options: { directory: string; coreType: AddonCoreType; minecraftVersion: string | null; projectId: string }) {
-  return installModrinthProject({ ...options, versionId: null });
+export async function updateAddon(options: { directory: string; coreType: AddonCoreType; minecraftVersion: string | null; projectId: string; source?: AddonProvider }) {
+  const registry = readRegistry(options.directory);
+  const entry = registry.entries.find((item) => item.projectId === options.projectId && (options.source ? item.source === options.source : (item.source === 'modrinth' || item.source === 'curseforge')));
+  const source = options.source ?? (entry?.source === 'curseforge' ? 'curseforge' : 'modrinth');
+  return source === 'curseforge' ? installCurseForgeProject({ ...options, versionId: null }) : installModrinthProject({ ...options, versionId: null });
 }
 
-export function setAddonEnabled(options: { directory: string; projectId: string; enabled: boolean }) {
+function registryEntryBySource(registry: Registry, projectId: string, source?: AddonProvider) {
+  const matches = registry.entries.filter((item) => item.projectId === projectId && (!source || item.source === source));
+  if (!matches.length) throw new Error('找不到已安裝附加元件');
+  if (!source && matches.length > 1) throw new Error('此專案 ID 同時存在於多個來源，請指定來源');
+  return matches[0]!;
+}
+
+export function setAddonEnabled(options: { directory: string; projectId: string; source?: AddonProvider; enabled: boolean }) {
   const directory = safeDirectory(options.directory);
   const registry = readRegistry(directory);
-  const entry = registry.entries.find((item) => item.projectId === options.projectId);
-  if (!entry) throw new Error('找不到已安裝附加元件');
+  const entry = registryEntryBySource(registry, options.projectId, options.source);
   const enabledPath = resolveAddonFile(directory, entry.relativePath);
   const disabledPath = `${enabledPath}.disabled`;
   if (options.enabled) {
@@ -591,15 +863,14 @@ export function setAddonEnabled(options: { directory: string; projectId: string;
   return registryEntryState(directory, entry);
 }
 
-export function removeAddon(options: { directory: string; projectId: string }) {
+export function removeAddon(options: { directory: string; projectId: string; source?: AddonProvider }) {
   const directory = safeDirectory(options.directory);
   const registry = readRegistry(directory);
-  const entry = registry.entries.find((item) => item.projectId === options.projectId);
-  if (!entry) throw new Error('找不到已安裝附加元件');
+  const entry = registryEntryBySource(registry, options.projectId, options.source);
   const target = resolveAddonFile(directory, entry.relativePath);
   fs.rmSync(target, { force: true });
   fs.rmSync(`${target}.disabled`, { force: true });
-  registry.entries = registry.entries.filter((item) => item.projectId !== options.projectId);
+  registry.entries = registry.entries.filter((item) => !(item.projectId === entry.projectId && item.source === entry.source));
   writeRegistry(directory, registry);
   return { removed: entry, keptDataDirectory: true };
 }

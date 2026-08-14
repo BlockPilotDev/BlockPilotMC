@@ -66,7 +66,7 @@ export type JavaInstallation = {
   version: string;
   major: number;
   vendor?: string;
-  source: 'PATH' | 'JAVA_HOME';
+  source: 'PATH' | 'JAVA_HOME' | 'AUTO_DISCOVERY';
 };
 
 export type SystemDiagnostics = {
@@ -165,6 +165,8 @@ export type BackupManifest = {
   fileCount: number;
   sourceBytes: number;
   skippedSymlinks: number;
+  skippedRuntimeFiles?: number;
+  skippedRuntimePaths?: string[];
   categories: BackupCategory[];
   topLevelEntries: string[];
 };
@@ -180,6 +182,7 @@ export type BackupRecord = {
   status: string;
   kind: string;
   note: string | null;
+  errorMessage: string | null;
   createdAt: string;
   storagePath: string;
   manifest: BackupManifest | null;
@@ -221,7 +224,10 @@ export type AddonCapability = {
   message: string | null;
 };
 
+export type AddonProvider = 'modrinth' | 'curseforge';
+
 export type AddonSearchResult = {
+  provider: AddonProvider;
   projectId: string;
   slug: string;
   title: string;
@@ -236,15 +242,48 @@ export type AddonSearchResult = {
   projectTypes: string[];
   installed: boolean;
   serverSide: string;
+  projectUrl: string | null;
+  distributionAllowed: boolean;
 };
 
 export type AddonSearchResponse = AddonCapability & {
+  provider: AddonProvider;
   offset: number;
   limit: number;
   total: number;
   projectType: 'all' | 'plugin' | 'mod';
   index: 'relevance' | 'downloads' | 'follows' | 'newest' | 'updated';
   results: AddonSearchResult[];
+};
+
+export type AddonAnalysisResponse = {
+  provider: 'curseforge';
+  source: 'official';
+  projectId: string;
+  slug: string;
+  title: string;
+  author: string;
+  basicInfo: string;
+  projectUrl: string | null;
+  categories: string[];
+  license: string | null;
+  relations: Array<{ name: string; slug: string | null; url: string | null; downloads: number; updated: string | null; relationType: string }>;
+  dependencies: Array<{ name: string; slug: string | null; url: string | null; downloads: number; updated: string | null; relationType: string }>;
+  dependents: Array<{ name: string; slug: string | null; url: string | null; downloads: number; updated: string | null; relationType: string }>;
+  relationsChecked: number;
+  serverSupport: 'required' | 'optional' | 'unsupported' | 'unknown';
+  serverSupportConfidence: 'high' | 'medium' | 'low';
+  serverSupportReason: string;
+  minecraftVersions: string[];
+  loaders: string[];
+  filesChecked: number;
+  latestFile: { fileName: string; displayName: string; publishedAt: string | null } | null;
+  targetMinecraftVersion: string | null;
+  targetLoader: string | null;
+  targetCompatibility: 'compatible' | 'no-match' | 'unknown';
+  targetCompatibilityReason: string;
+  warnings: string[];
+  analyzedAt: string;
 };
 
 export type AddonVersionChoice = {
@@ -261,12 +300,15 @@ export type AddonVersionChoice = {
 };
 
 export type AddonVersionsResponse = {
+  provider: AddonProvider;
   project: {
     projectId: string;
     slug: string;
     title: string;
     description: string;
     iconUrl: string | null;
+    projectUrl: string | null;
+    distributionAllowed: boolean;
   };
   minecraftVersion: string | null;
   loaders: string[];
@@ -287,7 +329,7 @@ export type InstalledAddon = {
   sha512: string | null;
   loader: string;
   gameVersion: string | null;
-  source: 'modrinth' | 'geysermc';
+  source: 'modrinth' | 'curseforge' | 'geysermc';
   dependency: boolean;
   enabled: boolean;
   installedAt: string;
@@ -308,6 +350,7 @@ export type InstalledAddonResponse = AddonCapability & {
 };
 
 export type AddonUpdate = {
+  source: AddonProvider;
   projectId: string;
   title: string;
   currentVersion: string;
@@ -362,6 +405,7 @@ export type PanelOverview = {
   loginUser: string;
   currentTime: string;
   timezone: string;
+  utcOffsetMinutes: number;
   osVersion: string;
   panelMemoryBytes: number;
   sqliteMemoryBytes: number;
@@ -379,12 +423,14 @@ export type DashboardResponse = {
   panel: PanelOverview;
 };
 
-export type ModpackProvider = 'modrinth' | 'archive';
+export type ModpackProvider = 'modrinth' | 'curseforge' | 'archive';
 
 export type ModpackProviderStatus = {
   provider: ModpackProvider;
   configured: boolean;
   message: string;
+  mode?: 'official';
+  directInstall?: boolean;
 };
 
 export type ModpackSearchResult = {
@@ -401,6 +447,8 @@ export type ModpackSearchResult = {
   categories: string[];
   versions: string[];
   serverSide: string;
+  projectUrl: string | null;
+  distributionAllowed: boolean;
 };
 
 export type ModpackSearchResponse = {
@@ -424,6 +472,15 @@ export type ModpackVersion = {
   loaders: string[];
   filename: string;
   sizeBytes: number;
+  serverPackAvailable?: boolean;
+};
+
+export type CurseForgeUrlResolveResponse = {
+  provider: 'curseforge';
+  project: ModpackSearchResult;
+  versions: ModpackVersion[];
+  selectedVersionId: string | null;
+  sourceUrl: string;
 };
 
 
@@ -477,6 +534,15 @@ export type AdminPanelSettings = PublicPanelSettings & {
   effectiveBindIp: string;
   availableIpv4: string[];
   restartRequired: boolean;
+  backupStorageDirectory: string;
+  backupStorageDefaultDirectory: string;
+  backupStorageIsDefault: boolean;
+  backupStorageExists: boolean;
+  backupStorageWritable: boolean;
+  backupStorageFreeBytes: number | null;
+  curseForgeConfigured: boolean;
+  curseForgeKeyHint: string | null;
+  curseForgeKeyStorage: 'encrypted-sqlite';
 };
 
 /** Discord integration response and per-instance bridge settings. */
@@ -529,9 +595,11 @@ export type DiscordIntegrationSettings = {
   relayDiscordToMinecraft: boolean;
   allowRemoteCommands: boolean;
   commandPrefix: string;
-  allowedRoleIds: string;
+  playerRoleIds: string;
+  adminRoleIds: string;
   allowedUserIds: string;
   enabledCommands: DiscordCommandKey[];
+  playerCommands: DiscordCommandKey[];
   commandAnalysis: DiscordCommandAnalysis;
   commandAnalysisAt: string | null;
   channelTopicEnabled: boolean;
@@ -552,7 +620,7 @@ export type DiscordIntegrationSettings = {
 };
 
 export type DiscordIntegrationResponse = {
-  version: '1.0.4';
+  version: '1.0.5';
   direction: 'bidirectional';
   integrations: DiscordIntegrationSettings[];
 };

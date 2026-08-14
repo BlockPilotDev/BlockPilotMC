@@ -28,12 +28,15 @@ const envResult = dotenv.config({ path: envPath, override: true });
 export const envLoaded = !envResult.error && fs.existsSync(envPath);
 
 const legacyJwtSecret = process.env.JWT_SECRET;
+// Migrate a legacy CurseForge key out of .env into encrypted SQLite storage.
+export const legacyCurseForgeApiKeyForMigration = process.env.CURSEFORGE_API_KEY?.trim() ?? '';
 const hiddenEnvKeys = new Set([
   'JWT_SECRET',
   'DATA_DIR',
   'PAPER_USER_AGENT',
   'MODRINTH_USER_AGENT',
   'REMOTE_ARCHIVE_USER_AGENT',
+  'CURSEFORGE_API_KEY',
 ]);
 
 function removeInternalSettingsFromEnv(): void {
@@ -92,7 +95,8 @@ export const config = {
   dataDir: path.join(projectRoot, 'runtime'),
   // WEB_ORIGINS 支援多個來源；WEB_ORIGIN 僅保留舊版相容。
   webOrigins: configuredWebOrigins,
-  paperUserAgent: 'BlockPilot/1.0.4 (Minecraft server panel; contact: local administrator)',
-  modrinthUserAgent: 'BlockPilot/1.0.4 (Minecraft server panel; contact: local administrator)',
-  remoteArchiveUserAgent: 'BlockPilot/1.0.4 (Minecraft server panel; contact: local administrator)',
+  paperUserAgent: 'BlockPilot/1.0.5 (Minecraft server panel; contact: local administrator)',
+  modrinthUserAgent: 'BlockPilot/1.0.5 (Minecraft server panel; contact: local administrator)',
+  curseForgeUserAgent: 'BlockPilot/1.0.5 (Minecraft server panel; contact: local administrator)',
+  remoteArchiveUserAgent: 'BlockPilot/1.0.5 (Minecraft server panel; contact: local administrator)',
 };

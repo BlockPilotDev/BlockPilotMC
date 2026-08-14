@@ -35,9 +35,11 @@ export type DiscordIntegrationSettings = {
   relayDiscordToMinecraft: boolean;
   allowRemoteCommands: boolean;
   commandPrefix: string;
-  allowedRoleIds: string;
+  playerRoleIds: string;
+  adminRoleIds: string;
   allowedUserIds: string;
   enabledCommands: DiscordCommandKey[];
+  playerCommands: DiscordCommandKey[];
   commandAnalysis: DiscordCommandAnalysis;
   commandAnalysisAt: string | null;
   channelTopicEnabled: boolean;
@@ -74,9 +76,11 @@ export type DiscordIntegrationUpdate = {
   relayDiscordToMinecraft: boolean;
   allowRemoteCommands: boolean;
   commandPrefix: string;
-  allowedRoleIds: string;
+  playerRoleIds: string;
+  adminRoleIds: string;
   allowedUserIds: string;
   enabledCommands: DiscordCommandKey[];
+  playerCommands: DiscordCommandKey[];
   channelTopicEnabled: boolean;
   channelTopicIntervalSeconds: number;
 };
@@ -122,9 +126,11 @@ type DiscordIntegrationRow = {
   relayDiscordToMinecraft: number;
   allowRemoteCommands: number;
   commandPrefix: string;
-  allowedRoleIds: string;
+  playerRoleIds: string;
+  adminRoleIds: string;
   allowedUserIds: string;
   enabledCommandsJson: string | null;
+  playerCommandsJson: string | null;
   detectedCommandsJson: string | null;
   commandAnalysisAt: string | null;
   channelTopicEnabled: number;
@@ -314,6 +320,13 @@ function publicSettings(row: DiscordIntegrationRow): DiscordIntegrationSettings 
     try { storedEnabledCommands = JSON.parse(row.enabledCommandsJson); } catch { storedEnabledCommands = null; }
   }
   const enabledCommands = normalizeEnabledDiscordCommands(storedEnabledCommands, commandAnalysis, row.enabledCommandsJson === null);
+  let storedPlayerCommands: unknown = null;
+  if (row.playerCommandsJson !== null) {
+    try { storedPlayerCommands = JSON.parse(row.playerCommandsJson); } catch { storedPlayerCommands = null; }
+  }
+  const enabledSet = new Set(enabledCommands);
+  const playerCommands = normalizeEnabledDiscordCommands(storedPlayerCommands, commandAnalysis, false)
+    .filter((key) => enabledSet.has(key));
   const interval = [15, 30, 60].includes(Number(row.channelTopicIntervalSeconds))
     ? Number(row.channelTopicIntervalSeconds) as 15 | 30 | 60
     : 30;
@@ -336,9 +349,11 @@ function publicSettings(row: DiscordIntegrationRow): DiscordIntegrationSettings 
     relayDiscordToMinecraft: Boolean(row.relayDiscordToMinecraft),
     allowRemoteCommands: Boolean(row.allowRemoteCommands),
     commandPrefix: row.commandPrefix || '!bp',
-    allowedRoleIds: row.allowedRoleIds || '',
+    playerRoleIds: row.playerRoleIds || '',
+    adminRoleIds: row.adminRoleIds || '',
     allowedUserIds: row.allowedUserIds || '',
     enabledCommands,
+    playerCommands,
     commandAnalysis,
     commandAnalysisAt: sqliteUtcIso(row.commandAnalysisAt),
     channelTopicEnabled: Boolean(row.channelTopicEnabled),
@@ -379,9 +394,11 @@ const integrationSelect = `SELECT
   COALESCE(d.relay_discord_to_minecraft, 0) AS relayDiscordToMinecraft,
   COALESCE(d.allow_remote_commands, 0) AS allowRemoteCommands,
   COALESCE(d.command_prefix, '!bp') AS commandPrefix,
-  COALESCE(d.allowed_role_ids, '') AS allowedRoleIds,
+  COALESCE(d.player_role_ids, '') AS playerRoleIds,
+  COALESCE(d.admin_role_ids, '') AS adminRoleIds,
   COALESCE(d.allowed_user_ids, '') AS allowedUserIds,
   d.enabled_commands_json AS enabledCommandsJson,
+  d.player_commands_json AS playerCommandsJson,
   d.detected_commands_json AS detectedCommandsJson,
   d.command_analysis_at AS commandAnalysisAt,
   COALESCE(d.channel_topic_enabled, 0) AS channelTopicEnabled,
@@ -440,13 +457,18 @@ export function updateDiscordIntegration(instanceId: number, input: DiscordInteg
 
   const botGuildId = normalizeSnowflake(input.botGuildId, 'Discord 伺服器 ID');
   const botChannelId = normalizeSnowflake(input.botChannelId, 'Discord 頻道 ID', input.botEnabled);
-  const allowedRoleIds = normalizeSnowflakeList(input.allowedRoleIds, '允許身分組');
-  const allowedUserIds = normalizeSnowflakeList(input.allowedUserIds, '允許使用者');
+  const playerRoleIds = normalizeSnowflakeList(input.playerRoleIds, '玩家權限身分組');
+  const adminRoleIds = normalizeSnowflakeList(input.adminRoleIds, '管理員權限身分組');
+  const allowedUserIds = normalizeSnowflakeList(input.allowedUserIds, '單獨允許使用者');
   const commandPrefix = normalizeCommandPrefix(input.commandPrefix);
   const commandAnalysis = analyzeDiscordCommands(current.instanceDirectory, current.instanceCommand, current.instanceCoreType, parsedDetectedCommands(current));
   const enabledCommands = normalizeEnabledDiscordCommands(input.enabledCommands, commandAnalysis, false);
   if (input.allowRemoteCommands && enabledCommands.length === 0) throw new Error('啟用遠端指令前，請至少勾選一個可用指令');
+  const enabledSet = new Set(enabledCommands);
+  const playerCommands = normalizeEnabledDiscordCommands(input.playerCommands, commandAnalysis, false)
+    .filter((key) => enabledSet.has(key));
   const enabledCommandsJson = JSON.stringify(enabledCommands);
+  const playerCommandsJson = JSON.stringify(playerCommands);
   const channelTopicIntervalSeconds = [15, 30, 60].includes(Number(input.channelTopicIntervalSeconds))
     ? Number(input.channelTopicIntervalSeconds)
     : 30;
@@ -455,8 +477,8 @@ export function updateDiscordIntegration(instanceId: number, input: DiscordInteg
   if ((input.relayDiscordToMinecraft || input.allowRemoteCommands) && !input.botEnabled) {
     throw new Error('Discord 雙向聊天或遠端指令需要先啟用 Discord Bot');
   }
-  if (input.allowRemoteCommands && !allowedRoleIds && !allowedUserIds) {
-    throw new Error('啟用遠端指令前，至少設定一個允許的 Discord 身分組 ID 或使用者 ID');
+  if (input.allowRemoteCommands && !playerRoleIds && !adminRoleIds && !allowedUserIds) {
+    throw new Error('啟用遠端指令前，至少設定玩家權限身分組、管理員權限身分組或單獨允許使用者其中一項');
   }
   if (input.channelTopicEnabled && (!input.botEnabled || !botSecret || !botChannelId)) {
     throw new Error('自動更新 Discord 頻道主題需要啟用 Bot，並設定 Bot Token 與頻道 ID');
@@ -468,11 +490,11 @@ export function updateDiscordIntegration(instanceId: number, input: DiscordInteg
       notify_server_status, notify_player_join_leave, notify_player_chat, notify_warnings,
       bot_enabled, bot_token_secret, bot_guild_id, bot_channel_id,
       relay_discord_to_minecraft, allow_remote_commands, command_prefix,
-      allowed_role_ids, allowed_user_ids, enabled_commands_json,
-      channel_topic_enabled, channel_topic_interval_seconds,
+      player_role_ids, admin_role_ids, allowed_user_ids, enabled_commands_json, player_commands_json,
+      permission_model_version, channel_topic_enabled, channel_topic_interval_seconds,
       bot_state, bot_last_error, channel_topic_last_error,
       last_error, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, CURRENT_TIMESTAMP)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, NULL, NULL, CURRENT_TIMESTAMP)
     ON CONFLICT(instance_id) DO UPDATE SET
       enabled=excluded.enabled,
       webhook_secret=excluded.webhook_secret,
@@ -488,9 +510,12 @@ export function updateDiscordIntegration(instanceId: number, input: DiscordInteg
       relay_discord_to_minecraft=excluded.relay_discord_to_minecraft,
       allow_remote_commands=excluded.allow_remote_commands,
       command_prefix=excluded.command_prefix,
-      allowed_role_ids=excluded.allowed_role_ids,
+      player_role_ids=excluded.player_role_ids,
+      admin_role_ids=excluded.admin_role_ids,
       allowed_user_ids=excluded.allowed_user_ids,
       enabled_commands_json=excluded.enabled_commands_json,
+      player_commands_json=excluded.player_commands_json,
+      permission_model_version=1,
       channel_topic_enabled=excluded.channel_topic_enabled,
       channel_topic_interval_seconds=excluded.channel_topic_interval_seconds,
       bot_state=excluded.bot_state,
@@ -513,9 +538,11 @@ export function updateDiscordIntegration(instanceId: number, input: DiscordInteg
     input.relayDiscordToMinecraft ? 1 : 0,
     input.allowRemoteCommands ? 1 : 0,
     commandPrefix,
-    allowedRoleIds,
+    playerRoleIds,
+    adminRoleIds,
     allowedUserIds,
     enabledCommandsJson,
+    playerCommandsJson,
     input.channelTopicEnabled ? 1 : 0,
     channelTopicIntervalSeconds,
     input.botEnabled ? 'disconnected' : 'disabled',
@@ -561,7 +588,7 @@ async function discordRequest<T = unknown>(token: string, path: string, init: Re
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bot ${token}`);
   headers.set('Content-Type', 'application/json');
-  headers.set('User-Agent', 'BlockPilotMC/1.0.4');
+  headers.set('User-Agent', 'BlockPilotMC/1.0.5');
   const response = await fetch(`${DISCORD_API}${path}`, {
     ...init,
     headers,
@@ -635,7 +662,7 @@ async function executeWebhook(webhookUrl: string, displayName: string, content: 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': 'BlockPilotMC/1.0.4' },
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'BlockPilotMC/1.0.5' },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(12_000),
     });
@@ -1082,12 +1109,15 @@ class DiscordBridge {
     void this.tickChannelTopics(true);
   }
 
-  private isAuthorized(row: DiscordIntegrationRow, message: GatewayMessage): boolean {
+  private commandAccessLevel(row: DiscordIntegrationRow, message: GatewayMessage): 'none' | 'player' | 'admin' {
     const userId = message.author?.id ?? '';
     const memberRoles = new Set(message.member?.roles ?? []);
     const users = new Set(row.allowedUserIds.split(',').filter(Boolean));
-    const roles = row.allowedRoleIds.split(',').filter(Boolean);
-    return users.has(userId) || roles.some((role) => memberRoles.has(role));
+    const adminRoles = row.adminRoleIds.split(',').filter(Boolean);
+    const playerRoles = row.playerRoleIds.split(',').filter(Boolean);
+    if (users.has(userId) || adminRoles.some((role) => memberRoles.has(role))) return 'admin';
+    if (playerRoles.some((role) => memberRoles.has(role))) return 'player';
+    return 'none';
   }
 
   private messageAuthor(message: GatewayMessage): string {
@@ -1103,7 +1133,15 @@ class DiscordBridge {
     return oneLine([text, attachments].filter(Boolean).join(' '), 900);
   }
 
-  private helpText(row: DiscordIntegrationRow): string {
+  private playerCommandSet(row: DiscordIntegrationRow, analysis: DiscordCommandAnalysis, enabled: Set<DiscordCommandKey>) {
+    let stored: unknown = null;
+    if (row.playerCommandsJson !== null) {
+      try { stored = JSON.parse(row.playerCommandsJson); } catch { stored = null; }
+    }
+    return new Set(normalizeEnabledDiscordCommands(stored, analysis, false).filter((key) => enabled.has(key)));
+  }
+
+  private helpText(row: DiscordIntegrationRow, accessLevel: 'player' | 'admin'): string {
     const prefix = row.commandPrefix || '!bp';
     const analysis = analyzeDiscordCommands(row.instanceDirectory, row.instanceCommand, row.instanceCoreType, parsedDetectedCommands(row));
     let stored: unknown = null;
@@ -1111,17 +1149,18 @@ class DiscordBridge {
       try { stored = JSON.parse(row.enabledCommandsJson); } catch { stored = null; }
     }
     const enabled = new Set(normalizeEnabledDiscordCommands(stored, analysis, row.enabledCommandsJson === null));
+    const playerEnabled = this.playerCommandSet(row, analysis, enabled);
     const lines = analysis.commands
-      .filter((entry) => entry.available && enabled.has(entry.key))
+      .filter((entry) => entry.available && enabled.has(entry.key) && (accessLevel === 'admin' || playerEnabled.has(entry.key)))
       .map((entry) => `\`${prefix} ${entry.usage}\` — ${entry.description}`);
     return [
-      `**BlockPilotMC 指令（${safeLabel(analysis.softwareLabel)}）**`,
+      `**BlockPilotMC 指令（${safeLabel(analysis.softwareLabel)} · ${accessLevel === 'admin' ? '管理員權限' : '玩家權限'}）**`,
       ...lines,
       `\`${prefix} help\` — 顯示目前已勾選的指令`,
     ].join('\n');
   }
 
-  private enabledCommand(row: DiscordIntegrationRow, command: string): { descriptor: DiscordCommandDescriptor; available: boolean; reason: string } | null {
+  private enabledCommand(row: DiscordIntegrationRow, command: string, accessLevel: 'player' | 'admin'): { descriptor: DiscordCommandDescriptor; available: boolean; reason: string } | null {
     const aliases: Record<string, string> = { list: 'players', 'save-all': 'save' };
     const normalized = aliases[command] ?? command;
     const analysis = analyzeDiscordCommands(row.instanceDirectory, row.instanceCommand, row.instanceCoreType, parsedDetectedCommands(row));
@@ -1133,10 +1172,19 @@ class DiscordBridge {
       try { stored = JSON.parse(row.enabledCommandsJson); } catch { stored = null; }
     }
     const enabled = new Set(normalizeEnabledDiscordCommands(stored, analysis, row.enabledCommandsJson === null));
+    const playerEnabled = this.playerCommandSet(row, analysis, enabled);
+    const globallyEnabled = descriptor.available && enabled.has(descriptor.key);
+    const permitted = accessLevel === 'admin' || playerEnabled.has(descriptor.key);
     return {
       descriptor,
-      available: descriptor.available && enabled.has(descriptor.key),
-      reason: descriptor.available ? '此指令尚未在面板勾選啟用' : descriptor.reason,
+      available: globallyEnabled && permitted,
+      reason: !descriptor.available
+        ? descriptor.reason
+        : !enabled.has(descriptor.key)
+          ? '此指令尚未在面板勾選啟用'
+          : accessLevel === 'player' && !playerEnabled.has(descriptor.key)
+            ? '此指令未開放給玩家權限身分組'
+            : '可使用',
     };
   }
 
@@ -1153,7 +1201,8 @@ class DiscordBridge {
     const lowerPrefix = prefix.toLowerCase();
     if (lowerContent === lowerPrefix || lowerContent.startsWith(`${lowerPrefix} `)) {
       if (!row.allowRemoteCommands) return;
-      if (!this.isAuthorized(row, message)) {
+      const accessLevel = this.commandAccessLevel(row, message);
+      if (accessLevel === 'none') {
         await sendBotMessage(token, row.botChannelId, `⛔ **${safeLabel(author)}** 沒有權限操作 **${safeLabel(row.instanceName)}**。`);
         audit(null, 'discord.command.denied', 'instance', String(row.instanceId), { discordUserId: message.author?.id ?? null, command: oneLine(content, 120) });
         return;
@@ -1165,10 +1214,10 @@ class DiscordBridge {
       const args = parts;
       let response: string;
       try {
-        const access = normalized === 'help' ? null : this.enabledCommand(row, normalized);
+        const access = normalized === 'help' ? null : this.enabledCommand(row, normalized, accessLevel);
         if (normalized !== 'help') {
           if (!access) {
-            response = `❓ 不支援的指令：\`${safeLabel(normalized)}\`\n${this.helpText(row)}`;
+            response = `❓ 不支援的指令：\`${safeLabel(normalized)}\`\n${this.helpText(row, accessLevel)}`;
             await sendBotMessage(token, row.botChannelId, response);
             return;
           }
@@ -1194,7 +1243,7 @@ class DiscordBridge {
         else if (normalized === 'whitelist') response = await this.actions.whitelist(row.instanceId, args[0] ?? 'list', args[1]);
         else if (normalized === 'tp') response = await this.actions.tp(row.instanceId, args);
         else if (access?.descriptor.dynamic && access.descriptor.detectedCommand) response = await this.actions.detected(row.instanceId, access.descriptor.detectedCommand, args);
-        else response = this.helpText(row);
+        else response = this.helpText(row, accessLevel);
         audit(null, `discord.command.${normalized}`, 'instance', String(row.instanceId), { discordUserId: message.author?.id ?? null, channelId: message.channel_id ?? null });
       } catch (error) {
         response = `❌ 指令執行失敗：${oneLine(error instanceof Error ? error.message : String(error), 700)}`;

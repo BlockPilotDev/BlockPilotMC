@@ -1,16 +1,16 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.4
+REM BlockPilot Minecraft Panel v1.0.5
 REM Purpose: Let the user choose English, Traditional Chinese, or Simplified Chinese startup messages.
 REM Maintenance: Keep the three launcher file names synchronized with the README and source checks.
 
 setlocal EnableExtensions
 chcp 65001 >nul
 cd /d "%~dp0"
-title BlockPilotMC v1.0.4
+title BlockPilotMC v1.0.5
 
 echo ============================================================
-echo   BlockPilotMC v1.0.4
+echo   BlockPilotMC v1.0.5
 echo   Select startup language / 選擇啟動語言 / 选择启动语言
 echo ============================================================
 echo.

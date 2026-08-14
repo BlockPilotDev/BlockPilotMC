@@ -12,13 +12,19 @@ import { inflateRawSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { config } from './config.js';
+import {
+  CURSEFORGE_MODPACK_CLASS_ID, curseForgeFileLoaders, curseForgeMinecraftVersions, curseForgeReleaseType,
+  getCurseForgeDownloadUrl, getCurseForgeFile, getCurseForgeFiles, getCurseForgeMod, searchCurseForgeProjects,
+} from './curseforge-service.js';
 import { detectMinecraftLaunch, installMinecraftServer, type InstallServerOptions, type ServerSoftware } from './minecraft-service.js';
 
 const MODRINTH_API = 'https://api.modrinth.com/v2';
 const DOWNLOAD_HOSTS = new Set(['cdn.modrinth.com', 'github.com', 'raw.githubusercontent.com', 'gitlab.com']);
 
+export type ModpackProvider = 'modrinth' | 'curseforge';
+
 export type ModpackSearchResult = {
-  provider: 'modrinth';
+  provider: ModpackProvider;
   projectId: string;
   slug: string;
   title: string;
@@ -31,10 +37,12 @@ export type ModpackSearchResult = {
   categories: string[];
   versions: string[];
   serverSide: string;
+  projectUrl: string | null;
+  distributionAllowed: boolean;
 };
 
 export type ModpackVersion = {
-  provider: 'modrinth';
+  provider: ModpackProvider;
   versionId: string;
   name: string;
   versionNumber: string;
@@ -45,6 +53,7 @@ export type ModpackVersion = {
   loaders: string[];
   filename: string;
   sizeBytes: number;
+  serverPackAvailable?: boolean;
 };
 
 export type InstallModpackOptions = Omit<InstallServerOptions, 'software' | 'version'> & {
@@ -119,7 +128,115 @@ function safeProjectId(value: string) {
   return encodeURIComponent(value.trim());
 }
 
-export async function searchModpacks(options: { query: string; offset: number; limit: number; index: string }) {
+function curseForgeModpackResult(item: any): ModpackSearchResult {
+  return {
+    provider: 'curseforge',
+    projectId: String(item.id),
+    slug: item.slug,
+    title: item.name,
+    description: item.summary ?? '',
+    author: item.authors?.map((author: any) => author.name).filter(Boolean).join(', ') || '',
+    iconUrl: item.logo?.thumbnailUrl ?? item.logo?.url ?? null,
+    downloads: Number(item.downloadCount ?? 0),
+    follows: Number(item.thumbsUpCount ?? 0),
+    updatedAt: item.dateModified ?? item.dateReleased ?? new Date(0).toISOString(),
+    categories: (item.categories ?? []).map((category: any) => category.name ?? category.slug ?? '').filter(Boolean),
+    versions: [...new Set<string>(
+      (Array.isArray(item.latestFiles) ? item.latestFiles : [])
+        .flatMap((file: any): string[] => curseForgeMinecraftVersions(file)),
+    )],
+    serverSide: 'unknown',
+    projectUrl: item.links?.websiteUrl ?? null,
+    distributionAllowed: item.allowModDistribution !== false,
+  };
+}
+
+function parseCurseForgeModpackUrl(value: string) {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error('CurseForge 模組包網址格式不正確'); }
+  if (!/(^|\.)curseforge\.com$/i.test(url.hostname)) throw new Error('這不是 CurseForge 網址');
+  const match = url.pathname.match(/^\/minecraft\/modpacks\/([^/]+)(?:\/(?:files|download)\/(\d+)|\/files\/all)?\/?$/i);
+  if (!match) throw new Error('請貼上 CurseForge Minecraft Modpack 專案頁或 Files／Download 網址');
+  return { slug: match[1]!, fileId: match[2] ? Number(match[2]) : null };
+}
+
+async function getAllCurseForgeModpackFiles(projectId: string) {
+  const files: Awaited<ReturnType<typeof getCurseForgeFiles>>['data'] = [];
+  const pageSize = 50;
+  let index = 0;
+  for (let page = 0; page < 20; page += 1) {
+    const response = await getCurseForgeFiles(projectId, { index, pageSize });
+    files.push(...response.data);
+    const total = Number(response.pagination.totalCount ?? 0);
+    if (!response.data.length || response.data.length < pageSize || (total > 0 && files.length >= total)) break;
+    index += response.data.length;
+  }
+  return files;
+}
+
+function mapCurseForgeModpackVersions(files: Awaited<ReturnType<typeof getCurseForgeFiles>>['data']): ModpackVersion[] {
+  return files
+    .filter((file) => file.isAvailable !== false && file.fileName.toLowerCase().endsWith('.zip') && !file.isServerPack)
+    .sort((a, b) => (a.releaseType ?? 1) - (b.releaseType ?? 1) || Date.parse(b.fileDate ?? '0') - Date.parse(a.fileDate ?? '0'))
+    .map((file): ModpackVersion => ({
+      provider: 'curseforge',
+      versionId: String(file.id),
+      name: file.displayName ?? file.fileName,
+      versionNumber: file.displayName ?? file.fileName.replace(/\.zip$/i, ''),
+      versionType: curseForgeReleaseType(file.releaseType),
+      publishedAt: file.fileDate ?? new Date(0).toISOString(),
+      downloads: Number(file.downloadCount ?? 0),
+      gameVersions: curseForgeMinecraftVersions(file),
+      loaders: curseForgeFileLoaders(file),
+      filename: file.fileName,
+      sizeBytes: Number(file.fileLength ?? 0),
+      serverPackAvailable: Boolean(file.serverPackFileId),
+    }));
+}
+
+export async function resolveCurseForgeModpackUrl(value: string) {
+  const target = parseCurseForgeModpackUrl(value);
+  const search = await searchCurseForgeProjects({
+    query: '', offset: 0, limit: 10, index: 'relevance',
+    classId: CURSEFORGE_MODPACK_CLASS_ID, slug: target.slug,
+  });
+  const rawProject = search.data.find((entry) => entry.slug.toLowerCase() === target.slug.toLowerCase()) ?? null;
+  if (!rawProject) throw new Error(`CurseForge 官方 API 找不到模組包：${target.slug}`);
+  const project = curseForgeModpackResult(rawProject);
+  const files = await getAllCurseForgeModpackFiles(project.projectId);
+  const versions = mapCurseForgeModpackVersions(files);
+
+  let selectedVersionId: string | null = null;
+  if (target.fileId) {
+    const directFile = await getCurseForgeFile(project.projectId, target.fileId);
+    const candidateId = directFile.isServerPack && directFile.parentProjectFileId != null
+      ? String(directFile.parentProjectFileId)
+      : String(directFile.id);
+    if (versions.some((entry) => entry.versionId === candidateId)) selectedVersionId = candidateId;
+  }
+  if (!selectedVersionId) selectedVersionId = versions.find((entry) => entry.serverPackAvailable)?.versionId ?? versions[0]?.versionId ?? null;
+
+  return { provider: 'curseforge' as const, project, versions, selectedVersionId, sourceUrl: value };
+}
+
+export async function searchModpacks(options: { provider?: ModpackProvider; query: string; offset: number; limit: number; index: string }) {
+  const provider = options.provider ?? 'modrinth';
+  if (provider === 'curseforge') {
+    const response = await searchCurseForgeProjects({
+      query: options.query,
+      offset: options.offset,
+      limit: options.limit,
+      index: options.index,
+      classId: CURSEFORGE_MODPACK_CLASS_ID,
+    });
+    return {
+      offset: response.pagination.index,
+      limit: response.pagination.pageSize,
+      total: response.pagination.totalCount,
+      results: response.data.map(curseForgeModpackResult),
+    };
+  }
+
   const facets = JSON.stringify([['project_type:modpack'], ['server_side:required', 'server_side:optional']]);
   const params = new URLSearchParams({
     query: options.query,
@@ -147,6 +264,8 @@ export async function searchModpacks(options: { query: string; offset: number; l
       categories: Array.isArray(item.display_categories) ? item.display_categories.map(String) : [],
       versions: Array.isArray(item.versions) ? item.versions.map(String) : [],
       serverSide: String(item.server_side ?? 'unknown'),
+      projectUrl: `https://modrinth.com/modpack/${String(item.slug ?? item.project_id)}`,
+      distributionAllowed: true,
     })),
   };
 }
@@ -156,25 +275,57 @@ function primaryMrpackFile(version: ModrinthVersionResponse) {
     ?? version.files.find((file) => file.filename.toLowerCase().endsWith('.mrpack'));
 }
 
-export async function listModpackVersions(projectId: string) {
-  const versions = await fetchJson<ModrinthVersionResponse[]>(`${MODRINTH_API}/project/${safeProjectId(projectId)}/version?include_changelog=false`);
-  return versions.flatMap((version): ModpackVersion[] => {
-    const file = primaryMrpackFile(version);
-    if (!file) return [];
-    return [{
-      provider: 'modrinth',
-      versionId: version.id,
-      name: version.name,
-      versionNumber: version.version_number,
-      versionType: version.version_type,
-      publishedAt: version.date_published,
-      downloads: version.downloads,
-      gameVersions: version.game_versions,
-      loaders: version.loaders,
-      filename: file.filename,
-      sizeBytes: Number(file.size ?? 0),
-    }];
-  });
+export async function listModpackVersions(projectId: string, provider: ModpackProvider = 'modrinth') {
+  if (provider === 'curseforge') {
+    const project = await getCurseForgeMod(projectId);
+    const files = await getAllCurseForgeModpackFiles(projectId);
+    const versions = mapCurseForgeModpackVersions(files);
+    return { project, versions };
+  }
+
+  const versions = await fetchJson<ModrinthVersionResponse[]>(`${MODRINTH_API}/project/${safeProjectId(projectId)}/version`);
+  return {
+    project: null,
+    versions: versions
+      .map((version): ModpackVersion | null => {
+        const file = primaryMrpackFile(version);
+        if (!file) return null;
+        return {
+          provider: 'modrinth' as const,
+          versionId: version.id,
+          name: version.name,
+          versionNumber: version.version_number,
+          versionType: version.version_type,
+          publishedAt: version.date_published,
+          downloads: version.downloads,
+          gameVersions: version.game_versions,
+          loaders: version.loaders,
+          filename: file.filename,
+          sizeBytes: file.size ?? 0,
+          serverPackAvailable: true,
+        } satisfies ModpackVersion;
+      })
+      .filter((item): item is ModpackVersion => item !== null)
+      .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)),
+  };
+}
+
+
+
+export async function resolveCurseForgeServerPack(projectId: string, versionId: string) {
+  const project = await getCurseForgeMod(projectId);
+  if (project.allowModDistribution === false) throw new Error('此 CurseForge 模組包作者未允許第三方直接散布檔案');
+  const selected = await getCurseForgeFile(projectId, versionId);
+  if (String(selected.modId) !== String(project.id)) throw new Error('CurseForge 模組包版本與專案不相符');
+  const serverFile = selected.isServerPack
+    ? selected
+    : selected.serverPackFileId
+      ? await getCurseForgeFile(projectId, selected.serverPackFileId)
+      : null;
+  if (!serverFile) throw new Error('此 CurseForge 模組包版本沒有作者提供的 Server Pack；請改選其他版本或手動上傳 Server Pack ZIP');
+  if (!serverFile.fileName.toLowerCase().endsWith('.zip')) throw new Error('CurseForge Server Pack 不是 ZIP 檔案');
+  const downloadUrl = await getCurseForgeDownloadUrl(project.id, serverFile.id);
+  return { project, selectedFile: selected, serverFile, downloadUrl };
 }
 
 function findEndOfCentralDirectory(buffer: Buffer) {

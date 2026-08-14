@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
 import { config, envLoaded, envPath } from './config.js';
 
-// v0.1.2 could resolve ./runtime from the workspace directory. Migrate that
+// Older builds could resolve ./runtime from the workspace directory. Migrate that
 // legacy location once so existing instances/backups are not silently lost.
 const legacyDataDir = path.join(path.dirname(config.dataDir), 'apps', 'api', 'runtime');
 const targetDatabasePath = path.join(config.dataDir, 'blockpilot.sqlite');
@@ -24,7 +24,98 @@ if (!fs.existsSync(targetDatabasePath) && fs.existsSync(legacyDatabasePath)) {
 
 fs.mkdirSync(config.dataDir, { recursive: true });
 export const databasePath = targetDatabasePath;
-export const db = new Database(databasePath);
+
+function corruptionMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isDatabaseCorruption(error: unknown): boolean {
+  const message = corruptionMessage(error).toLowerCase();
+  return (
+    message.includes('database disk image is malformed')
+    || message.includes('file is not a database')
+    || message.includes('database corruption')
+    || message.includes('database malformed')
+    || message.includes('sqlite_corrupt')
+  );
+}
+
+function databaseQuickCheck(candidate: InstanceType<typeof Database>): void {
+  const rows = candidate.pragma('quick_check') as Array<Record<string, unknown>>;
+  const firstValue = rows[0] ? Object.values(rows[0])[0] : undefined;
+  if (firstValue !== 'ok') {
+    throw new Error(`SQLite quick_check failed: ${String(firstValue ?? 'unknown result')}`);
+  }
+}
+
+function safeMove(source: string, destination: string): void {
+  if (!fs.existsSync(source)) return;
+  try {
+    fs.renameSync(source, destination);
+  } catch {
+    fs.copyFileSync(source, destination);
+    fs.rmSync(source, { force: true });
+  }
+}
+
+function quarantineCorruptDatabase(error: unknown): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const recoveryDir = path.join(config.dataDir, 'recovery', `database-corrupt-${stamp}`);
+  fs.mkdirSync(recoveryDir, { recursive: true });
+
+  for (const suffix of ['', '-wal', '-shm']) {
+    const source = `${databasePath}${suffix}`;
+    const destination = path.join(recoveryDir, `blockpilot.sqlite${suffix}`);
+    safeMove(source, destination);
+  }
+
+  fs.writeFileSync(
+    path.join(recoveryDir, 'RECOVERY_INFO.txt'),
+    [
+      'BlockPilotMC SQLite automatic corruption recovery',
+      `Time: ${new Date().toISOString()}`,
+      `Original database: ${databasePath}`,
+      `Reason: ${corruptionMessage(error)}`,
+      '',
+      'The original database and any WAL/SHM sidecars were preserved in this folder.',
+      'BlockPilot created a new clean database so the panel could continue starting.',
+      'Do not delete this recovery folder until you confirm the new panel is working.',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  return recoveryDir;
+}
+
+function openDatabaseWithRecovery(): InstanceType<typeof Database> {
+  let candidate: InstanceType<typeof Database> | null = null;
+
+  try {
+    candidate = new Database(databasePath);
+    databaseQuickCheck(candidate);
+    return candidate;
+  } catch (error) {
+    try {
+      candidate?.close();
+    } catch {
+      // Already failing; continue to recovery.
+    }
+
+    if (!isDatabaseCorruption(error)) throw error;
+
+    const recoveryDir = quarantineCorruptDatabase(error);
+    console.error(`[BlockPilot][Database] SQLite database is corrupted: ${corruptionMessage(error)}`);
+    console.error(`[BlockPilot][Database] Original database preserved at: ${recoveryDir}`);
+    console.warn('[BlockPilot][Database] Creating a new clean SQLite database and continuing startup.');
+
+    const clean = new Database(databasePath);
+    databaseQuickCheck(clean);
+    return clean;
+  }
+}
+
+export const db = openDatabaseWithRecovery();
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
@@ -98,8 +189,12 @@ CREATE TABLE IF NOT EXISTS discord_integrations (
   allow_remote_commands INTEGER NOT NULL DEFAULT 0,
   command_prefix TEXT NOT NULL DEFAULT '!bp',
   allowed_role_ids TEXT NOT NULL DEFAULT '',
+  player_role_ids TEXT NOT NULL DEFAULT '',
+  admin_role_ids TEXT NOT NULL DEFAULT '',
   allowed_user_ids TEXT NOT NULL DEFAULT '',
   enabled_commands_json TEXT,
+  player_commands_json TEXT,
+  permission_model_version INTEGER NOT NULL DEFAULT 1,
   detected_commands_json TEXT,
   command_analysis_at TEXT,
   command_defaults_version INTEGER NOT NULL DEFAULT 0,
@@ -141,6 +236,8 @@ ensureColumn('backups', 'note', 'TEXT');
 ensureColumn('backups', 'file_count', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('backups', 'source_bytes', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('backups', 'manifest_json', 'TEXT');
+ensureColumn('backups', 'error_message', 'TEXT');
+ensureColumn('backups', 'storage_path', 'TEXT');
 ensureColumn('users', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
 ensureColumn('users', 'updated_at', 'TEXT');
 ensureColumn('users', 'session_duration_minutes', 'INTEGER NOT NULL DEFAULT 720');
@@ -153,8 +250,17 @@ ensureColumn('discord_integrations', 'relay_discord_to_minecraft', 'INTEGER NOT 
 ensureColumn('discord_integrations', 'allow_remote_commands', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('discord_integrations', 'command_prefix', "TEXT NOT NULL DEFAULT '!bp'");
 ensureColumn('discord_integrations', 'allowed_role_ids', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('discord_integrations', 'player_role_ids', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('discord_integrations', 'admin_role_ids', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('discord_integrations', 'allowed_user_ids', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('discord_integrations', 'enabled_commands_json', 'TEXT');
+ensureColumn('discord_integrations', 'player_commands_json', 'TEXT');
+ensureColumn('discord_integrations', 'permission_model_version', 'INTEGER NOT NULL DEFAULT 0');
+
+// 舊 allowed_role_ids 原本就是完整管理權限，因此只遷移到管理員身分組一次。
+db.prepare(`UPDATE discord_integrations
+  SET admin_role_ids=allowed_role_ids, permission_model_version=1
+  WHERE permission_model_version < 1`).run();
 ensureColumn('discord_integrations', 'detected_commands_json', 'TEXT');
 ensureColumn('discord_integrations', 'command_analysis_at', 'TEXT');
 ensureColumn('discord_integrations', 'command_defaults_version', 'INTEGER NOT NULL DEFAULT 0');
@@ -167,7 +273,7 @@ ensureColumn('discord_integrations', 'bot_user_tag', 'TEXT');
 ensureColumn('discord_integrations', 'bot_last_connected_at', 'TEXT');
 ensureColumn('discord_integrations', 'bot_last_error', 'TEXT');
 
-// v1.0.4 adds TP to the recommended default command set. Apply it once to
+// v1.0.5 adds TP to the recommended default command set. Apply it once to
 // existing Discord command selections without re-enabling it after an administrator later disables it.
 for (const row of db.prepare('SELECT instance_id, enabled_commands_json FROM discord_integrations WHERE command_defaults_version < 1').all() as Array<{ instance_id: number; enabled_commands_json: string | null }>) {
   let updated = row.enabled_commands_json;

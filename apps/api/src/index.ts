@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
@@ -18,6 +19,7 @@ import { audit, db } from './db.js';
 import { routes } from './routes.js';
 import { backupScheduler } from './backup-scheduler.js';
 import { createBackup } from './backup-service.js';
+import { createLiveSafeBackup } from './live-backup-service.js';
 import { discordBridge } from './discord-bridge.js';
 import { processManager } from './process-manager.js';
 import type { ConsoleEncoding } from './console-encoding.js';
@@ -184,11 +186,9 @@ discordBridge.configureActions({
   },
   async backup(instanceId, requestedBy) {
     const row = requireDiscordInstance(instanceId);
-    if (processManager.isRunning(instanceId)) {
-      processManager.command(instanceId, 'save-all flush');
-      await discordSleep(1500);
-    }
-    const result = await createBackup(row, { kind: 'discord', note: `Discord 整合：${requestedBy}`, mode: 'worlds' });
+    const result = processManager.isRunning(instanceId)
+      ? await createLiveSafeBackup(row, { kind: 'discord', note: `Discord 整合：${requestedBy}`, mode: 'worlds' })
+      : await createBackup(row, { kind: 'discord', note: `Discord 整合：${requestedBy}`, mode: 'worlds' });
     audit(null, 'discord.backup.completed', 'instance', String(instanceId), { requestedBy, filename: result.filename, sizeBytes: result.sizeBytes });
     return `✅ **${row.name}** 世界備份完成\n檔案：\`${result.filename}\`\n大小：${formatMemory(result.sizeBytes)}`;
   },
@@ -359,15 +359,54 @@ if (/^(12345678|password|admin|change-this-immediately|ChangeThisPassword_2026|r
   console.warn(`[BlockPilot][WARN] ${consoleText({ en: 'The current administrator password is too common. Change it immediately after signing in.', zhTW: '目前管理員密碼過於常見，請登入後立即變更。', zhCN: '当前管理员密码过于常见，请登录后立即更改。' })}`);
 }
 
-// 接收作業系統停止訊號時先關閉 HTTP/WebSocket 與排程，避免資料仍在寫入時直接中止。
+// Windows 的 Ctrl+C 會送出 SIGINT。先由 API 程序本身詢問 Y/N，只有確認後才關閉
+// HTTP/WebSocket 與排程；選 N 時服務必須繼續運作，避免 cmd.exe 的批次終止提示先把程序中斷。
 let shuttingDown = false;
+let shutdownPromptActive = false;
 const shutdown = async (signal: string) => {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`[BlockPilot] ${consoleText({ en: `Received ${signal}; shutting down panel services safely…`, zhTW: `收到 ${signal}，正在安全關閉面板服務…`, zhCN: `收到 ${signal}，正在安全关闭面板服务…` })}`);
+  console.log(`[BlockPilot] ${consoleText({ en: `Confirmed ${signal}; shutting down panel services safely…`, zhTW: `已確認 ${signal}，正在安全關閉面板服務…`, zhCN: `已确认 ${signal}，正在安全关闭面板服务…` })}`);
   try { await app.close(); }
   catch (error) { console.error(`[BlockPilot][ERROR] ${consoleText({ en: 'An error occurred while stopping services', zhTW: '關閉服務時發生錯誤', zhCN: '关闭服务时发生错误' })}:`, error); }
   finally { process.exit(0); }
 };
-process.once('SIGINT', () => void shutdown('SIGINT'));
+
+const confirmSigintShutdown = async () => {
+  if (shuttingDown) return;
+  if (shutdownPromptActive) {
+    console.log(`[BlockPilot] ${consoleText({ en: 'Shutdown confirmation is already waiting for Y/N.', zhTW: '正在等待關閉確認，請輸入 Y 或 N。', zhCN: '正在等待关闭确认，请输入 Y 或 N。' })}`);
+    return;
+  }
+
+  shutdownPromptActive = true;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    while (!shuttingDown) {
+      const answer = (await rl.question(consoleText({
+        en: '\n[BlockPilot] Ctrl+C detected. Stop BlockPilotMC panel services? [Y/N]: ',
+        zhTW: '\n[BlockPilot] 偵測到 Ctrl+C。確定要關閉 BlockPilotMC 面板服務嗎？ [Y/N]: ',
+        zhCN: '\n[BlockPilot] 检测到 Ctrl+C。确定要关闭 BlockPilotMC 面板服务吗？ [Y/N]: ',
+      }))).trim().toLowerCase();
+
+      if (answer === 'y' || answer === 'yes') {
+        await shutdown('SIGINT');
+        return;
+      }
+      if (answer === 'n' || answer === 'no' || answer === '') {
+        console.log(`[BlockPilot] ${consoleText({ en: 'Shutdown cancelled. Panel services are still running.', zhTW: '已取消關閉，面板服務繼續運行。', zhCN: '已取消关闭，面板服务继续运行。' })}`);
+        return;
+      }
+      console.log(`[BlockPilot] ${consoleText({ en: 'Please enter Y or N.', zhTW: '請輸入 Y 或 N。', zhCN: '请输入 Y 或 N。' })}`);
+    }
+  } catch (error) {
+    console.error(`[BlockPilot][WARN] ${consoleText({ en: 'Unable to read shutdown confirmation; keeping panel services running.', zhTW: '無法讀取關閉確認，面板服務將繼續運行。', zhCN: '无法读取关闭确认，面板服务将继续运行。' })}`, error);
+  } finally {
+    rl.close();
+    shutdownPromptActive = false;
+  }
+};
+
+process.on('SIGINT', () => void confirmSigintShutdown());
+// SIGTERM 通常來自 systemd、服務管理器或系統關機，無互動終端時不可等待 Y/N。
 process.once('SIGTERM', () => void shutdown('SIGTERM'));

@@ -61,3 +61,8 @@ BlockPilotMC 不會把 JWT 金鑰寫入 `.env`。第一次啟動會建立 64 Byt
 將主機綁定的 Credential 複製到另一台主機後，若無法解密，BlockPilotMC 會建立新金鑰。既有登入權杖會失效，但帳號、伺服器與世界不受影響。
 
 舊版 `.env` 若含 `JWT_SECRET`，首次啟動會先遷移至安全儲存，再移除明文項目。
+
+
+## CurseForge API Key incident handling
+
+If a maintainer, fork, release archive, image, log, SQLite file, or source commit exposes a CurseForge API Key that is not owned and approved for that specific Developer, treat it as a credential incident. Stop redistribution, remove the credential from all artifacts/history where feasible, rotate or revoke it through the responsible owner, and require every derivative project to use its own approved Key.

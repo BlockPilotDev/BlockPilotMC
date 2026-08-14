@@ -74,14 +74,29 @@ npm run check:source
 
 確認 Repository 中只包含公開原始碼、範例設定與必要文件。
 
-## CurseForge API Key（暫停規劃）
+## CurseForge 官方 API
 
-BlockPilotMC v1.0.4 已暫停 CurseForge API Key 與官方 API 整合規劃。目前沒有 API Key 設定欄位、環境變數或內建共用金鑰，管理員也不需要在 `.env` 加入 CurseForge 設定。
+CurseForge 已改為官方 Core API 專用。真實 Key 只應存在部署主機的BlockPilot 設定頁：
 
-現階段請使用作者提供的 Server Pack ZIP、Modrinth `.mrpack` 或公開直接下載網址。CurseForge 公開頁面僅採最佳努力解析；若下載遭網站阻擋，請在瀏覽器下載 Server Pack 後再上傳到面板。
 
-請勿自行把 CurseForge API Key 寫入 `.env`、前端、GitHub Actions、Dockerfile、Issue、日誌或 Release 包。是否恢復此功能，將在自架式使用方式、平台規則及安全保存方案確認後再評估。
+API Key 不再放在 `.env`。請由 BlockPilot「設定 → CurseForge 官方 API」儲存；後端會加密保存於本機 SQLite，並以 `x-api-key` 呼叫 `https://api.curseforge.com`。一般前端讀取不會取得原始 Key。
+
+可先執行：
+
+```bat
+Test-CurseForge-API.bat
+```
+
+可在「設定 → CurseForge 官方 API」按「測試連線」驗證 Key。完整 API Endpoint / Enum Code 參考 `docs/CURSEFORGE_API_REFERENCE.md`。
+
+### 不應提交到 GitHub 的內容
+
+- 真實 `.env`
+- CurseForge API Key 的實際值
+- 管理員密碼、Token、私人金鑰
+- `runtime/` 與 `Server/` 的執行資料
 
 ## Discord 整合
 
 Webhook URL 與 Bot Token 由 API 後端加密保存，不應寫入 `.env`。完整設定、權限與安全說明請參閱 [Discord 整合](DISCORD.md)。
+

@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 
@@ -46,7 +47,7 @@ ensureInitialEnvironment();
 dotenv.config({ path: envPath, override: true });
 if (launcherConsoleLocale) process.env.BLOCKPILOT_LOCALE = launcherConsoleLocale;
 
-const VERSION = '1.0.4';
+const VERSION = '1.0.5';
 const CONSOLE_LOCALE = (() => {
   const value = process.env.BLOCKPILOT_LOCALE?.trim().toLowerCase();
   if (value === 'zh-tw' || value === 'tw' || value === 'traditional') return 'zh-TW';
@@ -77,7 +78,7 @@ const MESSAGES = {
     apiHealth: 'API health check',
     lanUrl: 'LAN URL',
     devPort: 'Port 5173 is for development mode and is not required for standard startup',
-    stop: 'Press Ctrl+C to stop this program',
+    stop: 'Press Ctrl+C and confirm Y to stop this program',
     startupFailed: 'Panel startup failed',
     unknown: 'unknown',
   },
@@ -104,7 +105,7 @@ const MESSAGES = {
     apiHealth: 'API 檢查',
     lanUrl: '區域網路',
     devPort: '5173 為開發模式連接埠，標準啟動不需使用',
-    stop: '關閉本程式請按 Ctrl+C',
+    stop: '關閉本程式請按 Ctrl+C，並輸入 Y 確認',
     startupFailed: '面板啟動失敗',
     unknown: '未知',
   },
@@ -131,7 +132,7 @@ const MESSAGES = {
     apiHealth: 'API 检查',
     lanUrl: '局域网',
     devPort: '5173 是开发模式端口，标准启动无需使用',
-    stop: '关闭本程序请按 Ctrl+C',
+    stop: '关闭本程序请按 Ctrl+C，并输入 Y 确认',
     startupFailed: '面板启动失败',
     unknown: '未知',
   },
@@ -281,6 +282,29 @@ log('INFO', message.loadingCore);
 log('INFO', `${message.runtime}: Node.js ${process.version} / ${process.platform} ${process.arch}`);
 log('INFO', `${message.workingDirectory}: ${root}`);
 
+function writeStartupErrorLog(error) {
+  try {
+    const logDir = path.join(root, 'runtime', 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const file = path.join(logDir, `startup-error-${stamp}.log`);
+    fs.writeFileSync(file, `[${new Date().toISOString()}] ${error?.stack || String(error)}\n`, 'utf8');
+    return file;
+  } catch { return null; }
+}
+
+async function holdConsoleOnStartupError() {
+  if (process.env.BLOCKPILOT_HOLD_ON_STARTUP_ERROR !== '1' || !process.stdin.isTTY) return;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    await rl.question(CONSOLE_LOCALE === 'zh-TW'
+      ? '\n[BlockPilot] 啟動失敗，視窗會保留。按 Enter 關閉...'
+      : CONSOLE_LOCALE === 'zh-CN'
+        ? '\n[BlockPilot] 启动失败，窗口会保留。按 Enter 关闭...'
+        : '\n[BlockPilot] Startup failed. Press Enter to close...');
+  } catch {} finally { rl.close(); }
+}
+
 const releaseApi = new URL('./app/api/dist/index.js', import.meta.url);
 const sourceApi = new URL('./apps/api/dist/index.js', import.meta.url);
 
@@ -306,5 +330,8 @@ try {
   log('INFO', '==============================================');
 } catch (error) {
   log('ERROR', `${message.startupFailed}: ${error?.stack || error}`);
+  const startupLog = writeStartupErrorLog(error);
+  if (startupLog) log('ERROR', `${CONSOLE_LOCALE === 'zh-TW' ? '啟動錯誤紀錄' : CONSOLE_LOCALE === 'zh-CN' ? '启动错误日志' : 'Startup error log'}: ${startupLog}`);
   process.exitCode = 1;
+  await holdConsoleOnStartupError();
 }

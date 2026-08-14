@@ -9,8 +9,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import * as tar from 'tar';
+import { createWindowsWorldZip, extractWindowsZip, listWindowsZipEntries } from './windows-zip.js';
 import { config, projectRoot } from './config.js';
 import { db } from './db.js';
+import { readBackupStorageDirectory } from './backup-storage.js';
 
 export type BackupMode = 'complete' | 'worlds';
 export type BackupCategory = {
@@ -27,6 +29,8 @@ export type BackupManifest = {
   fileCount: number;
   sourceBytes: number;
   skippedSymlinks: number;
+  skippedRuntimeFiles: number;
+  skippedRuntimePaths: string[];
   categories: BackupCategory[];
   topLevelEntries: string[];
 };
@@ -46,7 +50,9 @@ type BackupRow = {
   fileCount: number;
   sourceBytes: number;
   manifestJson: string | null;
+  errorMessage: string | null;
   createdAt: string;
+  storedPath: string | null;
 };
 
 const activeBackups = new Set<number>();
@@ -59,6 +65,18 @@ function configuredLevelName(directory: string) {
   if (!fs.existsSync(properties)) return 'world';
   const match = fs.readFileSync(properties, 'utf8').match(/^level-name=(.*)$/m);
   return match?.[1]?.trim() || 'world';
+}
+
+/**
+ * session.lock is deliberately held by the running Minecraft process.
+ * It is not world data and is recreated automatically when the server starts.
+ * Excluding it is required for reliable live backups on Windows, where opening
+ * an exclusively locked file can abort the whole tar stream.
+ */
+function isRuntimeOnlyWorldFile(relativePath: string) {
+  const normalized = relativePath.replace(/\\/g, '/').toLowerCase();
+  const basename = normalized.split('/').filter(Boolean).at(-1) ?? normalized;
+  return basename === 'session.lock';
 }
 
 export function discoverWorldEntries(directory: string) {
@@ -109,6 +127,8 @@ export function buildBackupManifest(directory: string, mode: BackupMode = 'compl
   let fileCount = 0;
   let sourceBytes = 0;
   let skippedSymlinks = 0;
+  let skippedRuntimeFiles = 0;
+  const skippedRuntimePaths: string[] = [];
 
   const walk = (current: string) => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
@@ -120,6 +140,11 @@ export function buildBackupManifest(directory: string, mode: BackupMode = 'compl
       if (stat.isSymbolicLink()) { skippedSymlinks += 1; continue; }
       if (stat.isDirectory()) { walk(full); continue; }
       if (!stat.isFile()) continue;
+      if (mode === 'worlds' && isRuntimeOnlyWorldFile(relative)) {
+        skippedRuntimeFiles += 1;
+        if (skippedRuntimePaths.length < 100) skippedRuntimePaths.push(relative.replace(/\\/g, '/'));
+        continue;
+      }
       const key = mode === 'worlds' ? 'worlds' : classify(relative, worlds);
       const counter = counters.get(key) ?? { files: 0, bytes: 0 };
       counter.files += 1;
@@ -141,25 +166,28 @@ export function buildBackupManifest(directory: string, mode: BackupMode = 'compl
     fileCount,
     sourceBytes,
     skippedSymlinks,
+    skippedRuntimeFiles,
+    skippedRuntimePaths,
     categories: order.map((key) => ({ key, label: categoryLabels[key], ...(counters.get(key) ?? { files: 0, bytes: 0 }) })).filter((item) => item.files > 0),
     topLevelEntries: [...topLevel].sort((a, b) => a.localeCompare(b)).slice(0, 100),
   };
 }
 
-export function backupStoragePath(instanceId: number, filename: string) {
-  return path.join(config.dataDir, 'backups', String(instanceId), filename);
+export function backupStoragePath(instanceId: number, filename: string, storedPath?: string | null) {
+  if (storedPath?.trim()) return path.resolve(storedPath);
+  return path.join(readBackupStorageDirectory(), String(instanceId), filename);
 }
 
 export function isBackupRunning(instanceId: number) { return activeBackups.has(instanceId); }
 
-export async function createBackup(instance: InstanceRef, options: { kind?: string; note?: string; mode?: BackupMode } = {}) {
+export async function createBackup(instance: InstanceRef, options: { kind?: string; note?: string; mode?: BackupMode; archiveFormat?: 'tar.gz' | 'zip' } = {}) {
   if (activeBackups.has(instance.id)) throw new Error('此伺服器已有備份工作正在執行');
   activeBackups.add(instance.id);
   try {
     const mode = options.mode ?? 'complete';
     const sourceDirectory = path.resolve(instance.directory);
     if (!fs.existsSync(sourceDirectory) || !fs.statSync(sourceDirectory).isDirectory()) throw new Error('找不到伺服器資料夾');
-    const backupDir = path.join(config.dataDir, 'backups', String(instance.id));
+    const backupDir = path.join(readBackupStorageDirectory(), String(instance.id));
     const resolvedBackupDir = path.resolve(backupDir);
     if (resolvedBackupDir === sourceDirectory || resolvedBackupDir.startsWith(`${sourceDirectory}${path.sep}`)) {
       throw new Error('備份儲存位置不能位於伺服器資料夾內，否則會將備份檔再次打包');
@@ -168,32 +196,48 @@ export async function createBackup(instance: InstanceRef, options: { kind?: stri
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const safeName = instance.name.replace(/[^a-zA-Z0-9_-]/g, '_');
     const suffix = options.kind === 'pre-restore' ? '-pre-restore' : mode === 'worlds' ? '-worlds' : '-complete';
-    const filename = `${safeName}-${stamp}${suffix}.tar.gz`;
+    const archiveFormat = options.archiveFormat ?? 'tar.gz';
+    if (archiveFormat === 'zip' && mode !== 'worlds') throw new Error('ZIP 測試模式目前只支援世界備份');
+    const filename = `${safeName}-${stamp}${suffix}.${archiveFormat === 'zip' ? 'zip' : 'tar.gz'}`;
     const full = path.join(backupDir, filename);
     const selectedEntries = mode === 'worlds' ? discoverWorldEntries(sourceDirectory) : ['.'];
     const manifest = buildBackupManifest(sourceDirectory, mode, selectedEntries);
     const row = db.prepare(`INSERT INTO backups
-      (instance_id, filename, status, kind, note, file_count, source_bytes, manifest_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      (instance_id, filename, status, kind, note, file_count, source_bytes, manifest_json, storage_path)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         instance.id, filename, 'running', options.kind ?? 'manual', options.note ?? null,
-        manifest.fileCount, manifest.sourceBytes, JSON.stringify(manifest),
+        manifest.fileCount, manifest.sourceBytes, JSON.stringify(manifest), full,
       );
     try {
-      await tar.c({
-        gzip: true,
-        cwd: sourceDirectory,
-        file: full,
-        portable: true,
-        filter: (_entryPath, stat) => typeof (stat as { isSymbolicLink?: () => boolean }).isSymbolicLink !== 'function' || !(stat as { isSymbolicLink: () => boolean }).isSymbolicLink(),
-      }, selectedEntries);
+      if (archiveFormat === 'zip') {
+        await createWindowsWorldZip(sourceDirectory, selectedEntries, full);
+      } else {
+        await tar.c({
+          gzip: true,
+          cwd: sourceDirectory,
+          file: full,
+          portable: true,
+          filter: (entryPath, stat) => {
+            const isSymlink = typeof (stat as { isSymbolicLink?: () => boolean }).isSymbolicLink === 'function'
+              && (stat as { isSymbolicLink: () => boolean }).isSymbolicLink();
+            if (isSymlink) return false;
+            if (mode === 'worlds' && isRuntimeOnlyWorldFile(entryPath)) return false;
+            return true;
+          },
+        }, selectedEntries);
+      }
+
       const size = fs.statSync(full).size;
-      db.prepare('UPDATE backups SET size_bytes = ?, status = ? WHERE id = ?').run(size, 'completed', row.lastInsertRowid);
+      db.prepare('UPDATE backups SET size_bytes = ?, status = ?, error_message = NULL, manifest_json = ? WHERE id = ?')
+        .run(size, 'completed', JSON.stringify(manifest), row.lastInsertRowid);
       return {
         id: Number(row.lastInsertRowid), filename, sizeBytes: size, status: 'completed',
         kind: options.kind ?? 'manual', storagePath: full, manifest,
       };
-    } catch (error) {
-      db.prepare('UPDATE backups SET status = ? WHERE id = ?').run('failed', row.lastInsertRowid);
+    } catch (error: any) {
+      const message = String(error?.message ?? error ?? '未知備份錯誤').slice(0, 2000);
+      db.prepare('UPDATE backups SET status = ?, size_bytes = 0, error_message = ?, manifest_json = ? WHERE id = ?')
+        .run('failed', message, JSON.stringify(manifest), row.lastInsertRowid);
       fs.rmSync(full, { force: true });
       throw error;
     }
@@ -206,7 +250,8 @@ export function getBackupRow(id: number): BackupRow | undefined {
   return db.prepare(`SELECT b.id, b.instance_id as instanceId, i.name as instanceName,
     i.directory as instanceDirectory, b.filename, b.size_bytes as sizeBytes, b.status,
     b.kind, b.note, b.file_count as fileCount, b.source_bytes as sourceBytes,
-    b.manifest_json as manifestJson, b.created_at as createdAt
+    b.manifest_json as manifestJson, b.error_message as errorMessage, b.created_at as createdAt,
+    b.storage_path as storedPath
     FROM backups b JOIN instances i ON i.id=b.instance_id WHERE b.id=?`).get(id) as BackupRow | undefined;
 }
 
@@ -224,8 +269,9 @@ export function backupResponse(row: BackupRow) {
     status: row.status,
     kind: row.kind,
     note: row.note,
+    errorMessage: row.errorMessage,
     createdAt: row.createdAt,
-    storagePath: backupStoragePath(row.instanceId, row.filename),
+    storagePath: backupStoragePath(row.instanceId, row.filename, row.storedPath),
     manifest,
   };
 }
@@ -233,7 +279,7 @@ export function backupResponse(row: BackupRow) {
 export function deleteBackup(id: number) {
   const row = getBackupRow(id);
   if (!row) return false;
-  fs.rmSync(backupStoragePath(row.instanceId, row.filename), { force: true });
+  fs.rmSync(backupStoragePath(row.instanceId, row.filename, row.storedPath), { force: true });
   db.prepare('DELETE FROM backups WHERE id=?').run(id);
   return true;
 }
@@ -248,21 +294,35 @@ export function pruneScheduledWorldBackups(instanceId: number, retention: number
 
 async function validateArchive(file: string) {
   let unsafe: string | null = null;
-  await tar.t({
-    file,
-    onentry: (entry: any) => {
-      const normalized = String(entry.path ?? '').replace(/\\/g, '/');
+
+  if (/\.zip$/i.test(file)) {
+    const entries = await listWindowsZipEntries(file);
+    for (const entry of entries) {
+      const normalized = String(entry ?? '').replace(/\\/g, '/');
       const segments = normalized.split('/').filter(Boolean);
-      if (path.isAbsolute(normalized) || segments.includes('..') || entry.type === 'SymbolicLink' || entry.type === 'Link') {
+      if (!normalized || path.isAbsolute(normalized) || /^[A-Za-z]:/.test(normalized) || segments.includes('..')) {
         unsafe = normalized || '(unknown entry)';
+        break;
       }
-    },
-  });
+    }
+  } else {
+    await tar.t({
+      file,
+      onentry: (entry: any) => {
+        const normalized = String(entry.path ?? '').replace(/\\/g, '/');
+        const segments = normalized.split('/').filter(Boolean);
+        if (path.isAbsolute(normalized) || segments.includes('..') || entry.type === 'SymbolicLink' || entry.type === 'Link') {
+          unsafe = normalized || '(unknown entry)';
+        }
+      },
+    });
+  }
+
   if (unsafe) throw new Error(`備份包含不安全的路徑或連結：${unsafe}`);
 }
 
 export async function restoreBackup(row: BackupRow) {
-  const archive = backupStoragePath(row.instanceId, row.filename);
+  const archive = backupStoragePath(row.instanceId, row.filename, row.storedPath);
   if (!fs.existsSync(archive)) throw new Error('找不到備份壓縮檔');
   if (row.status !== 'completed') throw new Error('只有完成的備份可以還原');
   await validateArchive(archive);
@@ -271,7 +331,7 @@ export async function restoreBackup(row: BackupRow) {
   try { manifest = row.manifestJson ? JSON.parse(row.manifestJson) as BackupManifest : null; } catch { manifest = null; }
   const target = path.resolve(row.instanceDirectory);
   const driveRoot = path.parse(target).root;
-  const protectedPaths = [config.dataDir, os.homedir(), os.tmpdir(), process.env.SystemRoot,
+  const protectedPaths = [config.dataDir, readBackupStorageDirectory(), os.homedir(), os.tmpdir(), process.env.SystemRoot,
     process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter((value): value is string => Boolean(value));
   const protectedCodePaths = [path.join(projectRoot, 'apps'), path.join(projectRoot, 'docs'),
     path.join(projectRoot, 'scripts'), path.join(projectRoot, 'examples'), path.join(projectRoot, 'node_modules')]
@@ -294,7 +354,11 @@ export async function restoreBackup(row: BackupRow) {
   fs.mkdirSync(staging, { recursive: true });
 
   try {
-    await tar.x({ file: archive, cwd: staging, strict: true, preservePaths: false });
+    if (/\.zip$/i.test(archive)) {
+      await extractWindowsZip(archive, staging);
+    } else {
+      await tar.x({ file: archive, cwd: staging, strict: true, preservePaths: false });
+    }
     if (manifest?.mode === 'worlds') {
       const selections = manifest.selectedEntries?.length ? manifest.selectedEntries : manifest.topLevelEntries;
       if (!selections.length) throw new Error('世界備份沒有可還原的地圖資料夾');

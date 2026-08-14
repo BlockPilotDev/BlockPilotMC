@@ -29,6 +29,7 @@ const content = [
   `ADMIN_PASSWORD=${password}`,
   '# 可選：多個外部分離前端來源以逗號分隔；一般同源與 LAN IP 會自動允許。',
   'WEB_ORIGINS=http://localhost:8787,http://127.0.0.1:8787',
+  '# CurseForge 官方 Core API Key；真實值只放在本機 .env，不要提交 GitHub。',
   '',
 ].join('\n');
 

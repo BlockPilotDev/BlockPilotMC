@@ -17,20 +17,23 @@ import { config, projectRoot } from './config.js';
 import { processManager } from './process-manager.js';
 import { CONSOLE_ENCODINGS } from './console-encoding.js';
 import { backupResponse, backupStoragePath, createBackup, deleteBackup, getBackupRow, pruneScheduledWorldBackups, restoreBackup } from './backup-service.js';
+import { createLiveSafeBackup } from './live-backup-service.js';
 import { listFiles, readText, writeText } from './file-service.js';
 import {
-  detectJavaInstallations, detectMinecraftLaunch, getPaperCatalog, getSoftwareCatalog, installMinecraftServer, installPaperServer, recommendedJavaVersion,
+  detectJavaInstallations, detectMinecraftLaunch, getCompatibleCoreVersions, getPaperCatalog, getSoftwareCatalog, installMinecraftServer, installPaperServer, recommendedJavaVersion,
   type PaperCatalog, type ServerSoftware, type SoftwareCatalog,
 } from './minecraft-service.js';
 import { readServerProperties, validateManagedProperties, writeServerProperties } from './server-properties-service.js';
-import { addonCapability, checkAddonUpdates, installAddon, installCrossplay, listAddonVersions, listInstalledAddons, removeAddon, removeUnmanagedAddon, searchAddons, setAddonEnabled, setUnmanagedAddonEnabled, updateAddon, type AddonCoreType } from './addon-service.js';
-import { installModpack, listModpackVersions, searchModpacks } from './modpack-service.js';
+import { addonCapability, analyzeAddonProject, checkAddonUpdates, installAddon, installCrossplay, listAddonVersions, listInstalledAddons, removeAddon, removeUnmanagedAddon, searchAddons, setAddonEnabled, setUnmanagedAddonEnabled, updateAddon, type AddonCoreType } from './addon-service.js';
+import { curseForgeStatus, getCurseForgeGame } from './curseforge-service.js';
+import { clearCurseForgeApiKey, curseForgeKeyStatus, saveCurseForgeApiKey } from './curseforge-key-store.js';
+import { installModpack, listModpackVersions, resolveCurseForgeModpackUrl, resolveCurseForgeServerPack, searchModpacks } from './modpack-service.js';
 import { systemMonitor } from './system-monitor.js';
 import { createArchiveImportFromUpload, createArchiveImportFromUrl, discardArchiveImport, installImportedArchive } from './archive-import-service.js';
 import { panelAccessUrls } from './network-access.js';
 import {
   readAdminPanelSettings, readBackgroundImage, readPublicPanelSettings, removeBackgroundImage,
-  saveBackgroundImage, updateAppearanceSettings, updateNetworkSettings,
+  saveBackgroundImage, updateAppearanceSettings, updateBackupStorageSettings, updateNetworkSettings,
 } from './panel-settings.js';
 import { discordBridge, listDiscordIntegrations, revealDiscordSecret, updateDiscordIntegration } from './discord-bridge.js';
 import type { RuntimeDiscoveredCommand } from './discord-command-catalog.js';
@@ -39,9 +42,9 @@ import type { RuntimeDiscoveredCommand } from './discord-command-catalog.js';
 function panelVersion(): string {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8')) as { version?: string };
-    return manifest.version?.trim() || '1.0.4';
+    return manifest.version?.trim() || '1.0.5';
   } catch {
-    return '1.0.4';
+    return '1.0.5';
   }
 }
 
@@ -109,7 +112,11 @@ const launchDetectSchema = z.object({
 });
 
 
+const addonProviderSchema = z.enum(['modrinth', 'curseforge']);
+const addonSourceQuerySchema = z.object({ source: addonProviderSchema.optional() });
+
 const addonSearchSchema = z.object({
+  provider: addonProviderSchema.default('modrinth'),
   q: z.string().trim().max(120).default(''),
   offset: z.coerce.number().int().min(0).max(100000).default(0),
   limit: z.coerce.number().int().min(1).max(40).default(12),
@@ -118,6 +125,7 @@ const addonSearchSchema = z.object({
 });
 
 const addonInstallSchema = z.object({
+  provider: addonProviderSchema.default('modrinth'),
   projectId: z.string().trim().min(1).max(80),
   versionId: z.string().trim().min(1).max(80).nullable().optional(),
 });
@@ -148,9 +156,11 @@ const discordIntegrationSchema = z.object({
   relayDiscordToMinecraft: z.boolean().default(false),
   allowRemoteCommands: z.boolean().default(false),
   commandPrefix: z.string().trim().min(1).max(12).default('!bp'),
-  allowedRoleIds: z.string().trim().max(1000).default(''),
+  playerRoleIds: z.string().trim().max(1000).default(''),
+  adminRoleIds: z.string().trim().max(1000).default(''),
   allowedUserIds: z.string().trim().max(1000).default(''),
   enabledCommands: z.array(z.string().trim().min(1).max(80).regex(/^(?:[a-z0-9_-]+|runtime:[a-z0-9_:.+-]+)$/i, 'Discord 指令鍵格式不正確')).max(500).default([]),
+  playerCommands: z.array(z.string().trim().min(1).max(80).regex(/^(?:[a-z0-9_-]+|runtime:[a-z0-9_:.+-]+)$/i, 'Discord 玩家指令鍵格式不正確')).max(500).default([]),
   channelTopicEnabled: z.boolean().default(false),
   channelTopicIntervalSeconds: z.coerce.number().int().refine((value) => [15, 30, 60].includes(value), '頻道主題更新間隔只能是 15、30 或 60 秒').default(30),
 });
@@ -291,8 +301,10 @@ const installSchema = z.object({
   }
 });
 
+const modpackProviderApiSchema = z.enum(['modrinth', 'curseforge']);
+
 const modpackSearchSchema = z.object({
-  provider: z.literal('modrinth').default('modrinth'),
+  provider: modpackProviderApiSchema.default('modrinth'),
   q: z.string().trim().max(120).default(''),
   offset: z.coerce.number().int().min(0).max(100000).default(0),
   limit: z.coerce.number().int().min(1).max(24).default(8),
@@ -300,7 +312,7 @@ const modpackSearchSchema = z.object({
 });
 
 const modpackInstallSchema = z.object({
-  provider: z.literal('modrinth').default('modrinth'),
+  provider: modpackProviderApiSchema.default('modrinth'),
   projectId: z.string().trim().min(1).max(80),
   versionId: z.string().trim().min(1).max(80),
   name: z.string().trim().min(1).max(80),
@@ -351,6 +363,7 @@ const archiveInstallSchema = z.object({
   if (value.minMemoryMb > value.maxMemoryMb) context.addIssue({ code: z.ZodIssueCode.custom, message: '最小記憶體不能大於最大記憶體', path: ['minMemoryMb'] });
   if (!value.acceptEula) context.addIssue({ code: z.ZodIssueCode.custom, message: '必須同意 Minecraft EULA 才能安裝模組包', path: ['acceptEula'] });
 });
+
 
 const auditQuerySchema = z.object({
   q: z.string().trim().max(120).default(''),
@@ -483,7 +496,38 @@ export async function routes(app: FastifyInstance) {
     return reply.type(image.mime).header('Cache-Control', 'public, max-age=3600').send(image.buffer);
   });
 
-  app.get('/api/settings', { preHandler: adminOnly }, async () => readAdminPanelSettings());
+  app.get('/api/settings', { preHandler: adminOnly }, async () => ({ ...readAdminPanelSettings(), ...curseForgeKeyStatus() }));
+
+  app.put('/api/settings/curseforge', { preHandler: adminOnly }, async (request, reply) => {
+    const body = z.object({
+      apiKey: z.string().max(512).optional(),
+      clear: z.boolean().optional().default(false),
+      acknowledgeTerms: z.boolean().optional().default(false),
+    }).parse(request.body ?? {});
+    try {
+      if (!body.clear && !body.acknowledgeTerms) {
+        return reply.code(400).send({ message: '儲存 CurseForge API Key 前，必須確認已閱讀並同意 CurseForge 3rd Party API Terms。' });
+      }
+      const status = body.clear ? clearCurseForgeApiKey() : saveCurseForgeApiKey(body.apiKey ?? '');
+      audit(userId(request), body.clear ? 'panel.settings.curseforge.clear' : 'panel.settings.curseforge.update', 'panel', 'curseforge', {
+        configured: status.curseForgeConfigured,
+        termsAcknowledged: body.clear ? undefined : true,
+        termsReviewed: body.clear ? undefined : '2026-08-13',
+      });
+      return { ...readAdminPanelSettings(), ...status };
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message || 'CurseForge API Key 儲存失敗' });
+    }
+  });
+
+  app.post('/api/settings/curseforge/test', { preHandler: adminOnly }, async (_request, reply) => {
+    try {
+      const game = await getCurseForgeGame(432);
+      return { ok: true, message: `CurseForge Core API 連線成功：${game?.name ?? 'Minecraft'}` };
+    } catch (error: any) {
+      return reply.code(502).send({ message: error.message || 'CurseForge Core API 連線測試失敗' });
+    }
+  });
 
   app.put('/api/settings/appearance', { preHandler: adminOnly }, async (request) => {
     const body = z.object({
@@ -530,6 +574,22 @@ export async function routes(app: FastifyInstance) {
     return settings;
   });
 
+  app.put('/api/settings/backup-storage', { preHandler: adminOnly }, async (request, reply) => {
+    const body = z.object({
+      directory: z.string().trim().max(1024).default(''),
+    }).parse(request.body ?? {});
+    try {
+      const settings = updateBackupStorageSettings(body);
+      audit(userId(request), 'panel.settings.backup-storage', 'panel', 'backup-storage', {
+        directory: settings.backupStorageDirectory,
+        isDefault: settings.backupStorageIsDefault,
+      });
+      return { ...settings, ...curseForgeKeyStatus() };
+    } catch (error: any) {
+      return reply.code(400).send({ message: error.message || '備份儲存路徑設定失敗' });
+    }
+  });
+
   app.put('/api/settings/network', { preHandler: adminOnly }, async (request) => {
     const body = z.object({
       port: z.coerce.number().int().min(1).max(65535),
@@ -537,12 +597,12 @@ export async function routes(app: FastifyInstance) {
     }).parse(request.body);
     const settings = updateNetworkSettings(body);
     audit(userId(request), 'panel.settings.network', 'panel', 'network', { port: body.port, bindIp: body.bindIp || '0.0.0.0' });
-    return settings;
+    return { ...settings, ...curseForgeKeyStatus() };
   });
 
   /** Normal Discord settings reads never return raw secrets. */
   app.get('/api/discord', { preHandler: adminOnly }, async () => ({
-    version: '1.0.4',
+    version: '1.0.5',
     direction: 'bidirectional',
     integrations: listDiscordIntegrations(),
   }));
@@ -856,6 +916,16 @@ export async function routes(app: FastifyInstance) {
     return reply.code(204).send();
   });
 
+  app.get('/api/system/time', { preHandler: auth }, async () => {
+    const now = new Date();
+    return {
+      nowMs: now.getTime(),
+      currentTime: now.toISOString(),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      utcOffsetMinutes: -now.getTimezoneOffset(),
+    };
+  });
+
   app.get('/api/system/diagnostics', { preHandler: auth }, async () => {
     fs.mkdirSync(defaultServerRoot, { recursive: true });
     return {
@@ -969,7 +1039,8 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/modpacks/providers', { preHandler: auth }, async () => ({
     providers: [
       { provider: 'modrinth', configured: true, message: '可搜尋並安裝 Modrinth 的 .mrpack 模組包。' },
-      { provider: 'archive', configured: true, message: '可上傳 .mrpack／Server Pack ZIP，或貼上直接下載與 CurseForge 專案頁／檔案頁網址。' },
+      curseForgeStatus(),
+      { provider: 'archive', configured: true, message: '可上傳 .mrpack／Server Pack ZIP，或貼上直接下載網址。' },
     ],
   }));
 
@@ -987,6 +1058,12 @@ export async function routes(app: FastifyInstance) {
     } catch (error: any) {
       return reply.code(400).send({ message: error.message || '模組包上傳或分析失敗' });
     }
+  });
+
+  app.post('/api/modpacks/curseforge/resolve-url', { preHandler: auth }, async (request, reply) => {
+    const body = archiveUrlSchema.parse(request.body);
+    try { return await resolveCurseForgeModpackUrl(body.url); }
+    catch (error: any) { return reply.code(400).send({ message: error.message || '無法透過 CurseForge 官方 API 分析此模組包網址' }); }
   });
 
   app.post('/api/modpacks/import/url', { preHandler: auth }, async (request, reply) => {
@@ -1023,15 +1100,16 @@ export async function routes(app: FastifyInstance) {
   app.get('/api/modpacks/search', { preHandler: auth }, async (request, reply) => {
     const query = modpackSearchSchema.parse(request.query);
     try {
-      return { provider: 'modrinth', configured: true, ...(await searchModpacks({ query: query.q, offset: query.offset, limit: query.limit, index: query.index })) };
-    } catch (error: any) { return reply.code(502).send({ message: error.message || '無法搜尋 Modrinth 模組包' }); }
+      const status = query.provider === 'curseforge' ? curseForgeStatus() : { configured: true };
+      return { provider: query.provider, configured: status.configured, ...(await searchModpacks({ provider: query.provider, query: query.q, offset: query.offset, limit: query.limit, index: query.index })) };
+    } catch (error: any) { return reply.code(502).send({ message: error.message || '無法搜尋模組包' }); }
   });
 
   app.get('/api/modpacks/:projectId/versions', { preHandler: auth }, async (request, reply) => {
     const projectId = z.string().trim().min(1).max(80).parse((request.params as any).projectId);
-    const provider = z.literal('modrinth').default('modrinth').parse((request.query as any)?.provider);
+    const provider = modpackProviderApiSchema.default('modrinth').parse((request.query as any)?.provider);
     try {
-      const versions = await listModpackVersions(projectId);
+      const { versions } = await listModpackVersions(projectId, provider);
       return { provider, projectId, versions };
     } catch (error: any) { return reply.code(502).send({ message: error.message || '無法取得模組包版本' }); }
   });
@@ -1043,7 +1121,28 @@ export async function routes(app: FastifyInstance) {
     const duplicate = managedDirectory(resolvedDirectory);
     if (duplicate) return reply.code(409).send({ message: '此資料夾已經加入面板' });
     try {
-      const installed = await installModpack({ ...body, directory: resolvedDirectory });
+      let installed: Awaited<ReturnType<typeof installModpack>> | Awaited<ReturnType<typeof installImportedArchive>>;
+      let curseForgeSource: Awaited<ReturnType<typeof resolveCurseForgeServerPack>> | null = null;
+      if (body.provider === 'curseforge') {
+        curseForgeSource = await resolveCurseForgeServerPack(body.projectId, body.versionId);
+        const imported = await createArchiveImportFromUrl(curseForgeSource.downloadUrl);
+        if (!imported.installable) {
+          discardArchiveImport(imported.token);
+          throw new Error(imported.warnings[0] || '此 CurseForge Server Pack 無法直接安裝');
+        }
+        installed = await installImportedArchive({
+          ...body,
+          token: imported.token,
+          directory: resolvedDirectory,
+          includeOptionalFiles: false,
+          // CurseForge Server Packs commonly include startserver.bat/start-server.bat.
+          // The author's script may install the loader/core during the first launch, so do not
+          // replace it or pre-install another Forge/Fabric/NeoForge runtime.
+          allowFallbackCore: false,
+        });
+      } else {
+        installed = await installModpack({ ...body, directory: resolvedDirectory });
+      }
       const result = db.prepare(`INSERT INTO instances
         (name, directory, command, auto_start, core_type, minecraft_version, memory_mb, server_port)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -1051,11 +1150,12 @@ export async function routes(app: FastifyInstance) {
           installed.coreType, installed.minecraftVersion, body.maxMemoryMb, body.serverPort);
       const id = Number(result.lastInsertRowid);
       audit(userId(request), 'modpack.install', 'instance', String(id), {
-        provider: installed.provider, projectId: installed.projectId, versionId: installed.versionId, versionNumber: installed.versionNumber,
-        packName: installed.packName, minecraftVersion: installed.minecraftVersion, coreType: installed.coreType,
+        provider: body.provider, projectId: body.projectId, versionId: body.versionId, versionNumber: body.provider === 'curseforge' ? curseForgeSource?.selectedFile.displayName ?? curseForgeSource?.selectedFile.fileName : installed.versionNumber,
+        packName: body.provider === 'curseforge' ? curseForgeSource?.project.name ?? installed.packName : installed.packName, minecraftVersion: installed.minecraftVersion, coreType: installed.coreType,
         installedFiles: installed.installedFiles, skippedFiles: installed.skippedFiles, overrideFiles: installed.overrideFiles,
+        curseForgeStartScriptMode: body.provider === 'curseforge',
       });
-      return reply.code(201).send({ ...instance(id), installation: installed });
+      return reply.code(201).send({ ...instance(id), installation: body.provider === 'curseforge' ? { ...installed, provider: 'curseforge', projectId: body.projectId, versionId: body.versionId, versionNumber: curseForgeSource?.selectedFile.displayName ?? curseForgeSource?.selectedFile.fileName ?? body.versionId, packName: curseForgeSource?.project.name ?? installed.packName } : installed });
     } catch (error: any) {
       return reply.code(400).send({ message: error.message || '模組伺服器包安裝失敗' });
     }
@@ -1130,6 +1230,7 @@ export async function routes(app: FastifyInstance) {
         loginUser: request.user.username,
         currentTime: new Date().toISOString(),
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        utcOffsetMinutes: -new Date().getTimezoneOffset(),
         osVersion: operatingSystemVersion(),
         panelMemoryBytes: process.memoryUsage().rss,
         sqliteMemoryBytes: sqlite.bytes,
@@ -1197,7 +1298,7 @@ export async function routes(app: FastifyInstance) {
     const row = instance(id);
     if (!row) return reply.code(404).send({ message: '找不到伺服器實體' });
     const status = await processManager.status(id);
-    return { ...row, status, metrics: processManager.history(id, 160), logs: processManager.logs(id).slice(-300) };
+    return { ...row, status, metrics: processManager.history(id, 1200), logs: processManager.logs(id).slice(-300) };
   });
 
   app.put('/api/instances/:id', { preHandler: auth }, async (request, reply) => {
@@ -1302,6 +1403,9 @@ export async function routes(app: FastifyInstance) {
   });
 
 
+  app.get('/api/curseforge/status', { preHandler: auth }, async () => curseForgeStatus());
+
+
   app.get('/api/instances/:id/addons/capability', { preHandler: auth }, async (request, reply) => {
     const id = Number((request.params as any).id);
     const row = instance(id);
@@ -1372,15 +1476,36 @@ export async function routes(app: FastifyInstance) {
         limit: query.limit,
         projectType: query.type,
         index: query.index,
+        provider: query.provider,
       });
     } catch (error: any) {
-      return reply.code(502).send({ message: error.message || '無法搜尋 Modrinth' });
+      return reply.code(502).send({ message: error.message || '無法搜尋插件／模組來源' });
+    }
+  });
+
+  app.get('/api/instances/:id/addons/project/:projectId/analysis', { preHandler: auth }, async (request, reply) => {
+    const id = Number((request.params as any).id);
+    const projectId = String((request.params as any).projectId);
+    const source = addonSourceQuerySchema.parse(request.query).source;
+    const row = instance(id);
+    if (!row) return reply.code(404).send({ message: '找不到伺服器' });
+    try {
+      return await analyzeAddonProject({
+        directory: row.directory,
+        coreType: (row.coreType || 'custom') as AddonCoreType,
+        minecraftVersion: row.minecraftVersion ?? null,
+        projectId,
+        provider: source,
+      });
+    } catch (error: any) {
+      return reply.code(502).send({ message: error.message || '模組分析失敗' });
     }
   });
 
   app.get('/api/instances/:id/addons/project/:projectId/versions', { preHandler: auth }, async (request, reply) => {
     const id = Number((request.params as any).id);
     const projectId = String((request.params as any).projectId);
+    const source = addonSourceQuerySchema.parse(request.query).source;
     const row = instance(id);
     if (!row) return reply.code(404).send({ message: '找不到伺服器' });
     try {
@@ -1389,6 +1514,7 @@ export async function routes(app: FastifyInstance) {
         coreType: (row.coreType || 'custom') as AddonCoreType,
         minecraftVersion: row.minecraftVersion ?? null,
         projectId,
+        provider: source,
       });
     } catch (error: any) {
       return reply.code(502).send({ message: error.message || '無法取得插件／模組版本' });
@@ -1407,8 +1533,9 @@ export async function routes(app: FastifyInstance) {
         minecraftVersion: row.minecraftVersion ?? null,
         projectId: body.projectId,
         versionId: body.versionId,
+        provider: body.provider,
       });
-      audit(userId(request), 'addon.install', 'instance', String(id), { projectId: body.projectId, installed: result.installed.map((entry) => entry.title), warnings: result.warnings });
+      audit(userId(request), 'addon.install', 'instance', String(id), { provider: body.provider, projectId: body.projectId, installed: result.installed.map((entry) => entry.title), warnings: result.warnings });
       return reply.code(201).send({ ...result, restartRequired: processManager.isRunning(id) });
     } catch (error: any) {
       return reply.code(400).send({ message: error.message || '插件／模組安裝失敗' });
@@ -1429,10 +1556,11 @@ export async function routes(app: FastifyInstance) {
   app.post('/api/instances/:id/addons/:projectId/update', { preHandler: auth }, async (request, reply) => {
     const id = Number((request.params as any).id);
     const projectId = String((request.params as any).projectId);
+    const source = addonSourceQuerySchema.parse(request.query).source;
     const row = instance(id);
     if (!row) return reply.code(404).send({ message: '找不到伺服器' });
     try {
-      const result = await updateAddon({ directory: row.directory, coreType: (row.coreType || 'custom') as AddonCoreType, minecraftVersion: row.minecraftVersion ?? null, projectId });
+      const result = await updateAddon({ directory: row.directory, coreType: (row.coreType || 'custom') as AddonCoreType, minecraftVersion: row.minecraftVersion ?? null, projectId, source });
       audit(userId(request), 'addon.update', 'instance', String(id), { projectId, installed: result.installed.map((entry) => entry.versionNumber) });
       return { ...result, restartRequired: processManager.isRunning(id) };
     } catch (error: any) {
@@ -1443,11 +1571,12 @@ export async function routes(app: FastifyInstance) {
   app.put('/api/instances/:id/addons/:projectId/enabled', { preHandler: auth }, async (request, reply) => {
     const id = Number((request.params as any).id);
     const projectId = String((request.params as any).projectId);
+    const source = addonSourceQuerySchema.parse(request.query).source;
     const row = instance(id);
     if (!row) return reply.code(404).send({ message: '找不到伺服器' });
     const body = addonToggleSchema.parse(request.body);
     try {
-      const result = setAddonEnabled({ directory: row.directory, projectId, enabled: body.enabled });
+      const result = setAddonEnabled({ directory: row.directory, projectId, source, enabled: body.enabled });
       audit(userId(request), body.enabled ? 'addon.enable' : 'addon.disable', 'instance', String(id), { projectId });
       return { entry: result, restartRequired: processManager.isRunning(id) };
     } catch (error: any) {
@@ -1458,10 +1587,11 @@ export async function routes(app: FastifyInstance) {
   app.delete('/api/instances/:id/addons/:projectId', { preHandler: auth }, async (request, reply) => {
     const id = Number((request.params as any).id);
     const projectId = String((request.params as any).projectId);
+    const source = addonSourceQuerySchema.parse(request.query).source;
     const row = instance(id);
     if (!row) return reply.code(404).send({ message: '找不到伺服器' });
     try {
-      const result = removeAddon({ directory: row.directory, projectId });
+      const result = removeAddon({ directory: row.directory, projectId, source });
       audit(userId(request), 'addon.remove', 'instance', String(id), { projectId, filename: result.removed.filename });
       return { ...result, restartRequired: processManager.isRunning(id) };
     } catch (error: any) {
@@ -1602,23 +1732,22 @@ export async function routes(app: FastifyInstance) {
     const id = Number((request.params as any).id); const row = instance(id);
     if (!row) return reply.code(404).send({ message: '找不到伺服器實體' });
     const body = z.object({ mode: z.enum(['complete', 'worlds']).optional().default('complete') }).parse(request.body ?? {});
-    let savesDisabled = false;
     try {
-      if (processManager.isRunning(id)) {
-        processManager.command(id, 'save-off');
-        processManager.command(id, 'save-all flush');
-        savesDisabled = true;
-        await new Promise((resolve) => setTimeout(resolve, 1800));
-      }
-      const backup = await createBackup(row, { kind: body.mode === 'worlds' ? 'manual-world' : 'manual', mode: body.mode, note: body.mode === 'worlds' ? '手動世界存檔備份' : '完整伺服器資料夾備份' });
+      const backup = processManager.isRunning(id)
+        ? await createLiveSafeBackup(row, {
+            kind: body.mode === 'worlds' ? 'manual-world' : 'manual',
+            mode: body.mode,
+            note: body.mode === 'worlds' ? '手動世界存檔備份' : '完整伺服器資料夾備份',
+          })
+        : await createBackup(row, {
+            kind: body.mode === 'worlds' ? 'manual-world' : 'manual',
+            mode: body.mode,
+            note: body.mode === 'worlds' ? '手動世界存檔備份' : '完整伺服器資料夾備份',
+          });
       audit(userId(request), 'backup.create', 'instance', String(id), backup);
       return reply.code(201).send(backup);
     } catch (error: any) {
       return reply.code(500).send({ message: error.message });
-    } finally {
-      if (savesDisabled && processManager.isRunning(id)) {
-        try { processManager.command(id, 'save-on'); } catch { /* server may have stopped during backup */ }
-      }
     }
   });
 
@@ -1626,7 +1755,8 @@ export async function routes(app: FastifyInstance) {
     const rows = db.prepare(`SELECT b.id, b.instance_id as instanceId, i.name as instanceName,
       i.directory as instanceDirectory, b.filename, b.size_bytes as sizeBytes, b.status,
       b.kind, b.note, b.file_count as fileCount, b.source_bytes as sourceBytes,
-      b.manifest_json as manifestJson, b.created_at as createdAt
+      b.manifest_json as manifestJson, b.error_message as errorMessage, b.created_at as createdAt,
+      b.storage_path as storedPath
       FROM backups b JOIN instances i ON i.id=b.instance_id ORDER BY b.id DESC LIMIT 200`).all() as any[];
     return rows.map((row) => {
       const response = backupResponse(row);
@@ -1638,11 +1768,11 @@ export async function routes(app: FastifyInstance) {
     const id = Number((request.params as any).id);
     const row = getBackupRow(id);
     if (!row) return reply.code(404).send({ message: '找不到備份紀錄' });
-    const file = backupStoragePath(row.instanceId, row.filename);
+    const file = backupStoragePath(row.instanceId, row.filename, row.storedPath);
     if (!fs.existsSync(file)) return reply.code(404).send({ message: '備份紀錄存在，但壓縮檔已遺失' });
     audit(userId(request), 'backup.download', 'backup', String(id));
     reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(row.filename)}`);
-    reply.type('application/gzip');
+    reply.type(/\.zip$/i.test(row.filename) ? 'application/zip' : 'application/gzip');
     return reply.send(fs.createReadStream(file));
   });
 

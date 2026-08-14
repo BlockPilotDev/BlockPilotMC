@@ -13,8 +13,12 @@ import net from 'node:net';
 import { inflateRawSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { config } from './config.js';
-import { detectMinecraftLaunch, installMinecraftServer, type InstallServerOptions, type ServerSoftware } from './minecraft-service.js';
+import { detectMinecraftLaunch, getCompatibleCoreVersions, installMinecraftServer, type InstallServerOptions, type ServerSoftware } from './minecraft-service.js';
 import { installLocalMrpack } from './modpack-service.js';
+import {
+  getCurseForgeDownloadUrl, getCurseForgeFile, getCurseForgeFiles,
+  searchCurseForgeProjects, CURSEFORGE_MODPACK_CLASS_ID,
+} from './curseforge-service.js';
 
 const IMPORT_ROOT = path.join(config.dataDir, 'modpack-imports');
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
@@ -45,8 +49,11 @@ export type ArchiveInstallOptions = Omit<InstallServerOptions, 'software' | 'ver
   fallbackCoreType?: 'auto' | 'vanilla' | 'fabric' | 'forge' | 'neoforge';
   fallbackMinecraftVersion?: string;
   fallbackLoaderVersion?: string;
+  /** CurseForge Server Packs should run the author's start script instead of installing a replacement core. */
+  allowFallbackCore?: boolean;
   includeOptionalFiles?: boolean;
 };
+
 
 type StoredImport = {
   createdAt: number;
@@ -279,7 +286,7 @@ function analyzeArchiveFile(token: string, source: 'upload' | 'url', sourceUrl: 
   const loader = loaderFromManifest(manifest);
   const logicalFiles = [...byLogical.keys()];
   const hasActualMods = logicalFiles.some((name) => /^mods\/[^/]+\.jar$/i.test(name));
-  const hasLaunchFiles = logicalFiles.some((name) => /(^|\/)(run|start|launch|server)\.(bat|cmd|sh)$/i.test(name)
+  const hasLaunchFiles = logicalFiles.some((name) => /(^|\/)(?:run|start|launch|server|start[-_]?server|server[-_]?start)\.(bat|cmd|sh)$/i.test(name)
     || /(^|\/)server[^/]*\.jar$/i.test(name)
     || name.includes('/win_args.txt') || name.includes('/unix_args.txt') || name === 'user_jvm_args.txt');
   const hasServerContent = hasActualMods || hasLaunchFiles || logicalFiles.some((name) => name.startsWith('libraries/') || name.startsWith('config/'));
@@ -314,7 +321,7 @@ function analyzeArchiveFile(token: string, source: 'upload' | 'url', sourceUrl: 
   } else {
     kind = hasServerContent ? 'server-pack' : 'unknown-zip';
     packName = String(manifest?.name ?? packName);
-    if (!hasLaunchFiles) warnings.push('壓縮檔內尚未辨識到可直接啟動的核心；安裝時會依偵測資訊或你指定的核心補全。');
+    if (!hasLaunchFiles) warnings.push('壓縮檔內尚未辨識到啟動腳本或可直接啟動的核心。');
     if (!minecraftVersion) warnings.push('無法從壓縮檔判斷 Minecraft 版本，請在安裝前手動指定。');
   }
 
@@ -399,33 +406,43 @@ async function assertSafeRemoteUrl(value: string) {
   return url;
 }
 
-const CURSEFORGE_BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
-
-function isCurseForgeHost(value: URL | string) {
-  const hostname = typeof value === 'string' ? new URL(value).hostname : value.hostname;
-  return /(^|\.)curseforge\.com$/i.test(hostname) || /(^|\.)forgecdn\.net$/i.test(hostname);
-}
-
 function curseForgeTarget(url: URL) {
   if (!/(^|\.)curseforge\.com$/i.test(url.hostname)) return null;
   const match = url.pathname.match(/^\/minecraft\/modpacks\/([^/]+)(?:\/(?:files|download)\/(\d+)|\/files\/all)?\/?$/i);
   if (!match) return null;
-  return {
-    slug: match[1]!,
-    fileId: match[2] ? Number(match[2]) : null,
-    projectBase: `/minecraft/modpacks/${match[1]}`,
-  };
+  return { slug: match[1]!, fileId: match[2] ? Number(match[2]) : null };
 }
 
-function curseForgeHeaders(referer?: string, accept = 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7') {
-  return {
-    'User-Agent': CURSEFORGE_BROWSER_UA,
-    Accept: accept,
-    'Accept-Language': 'zh-TW,zh;q=0.9,en-US;q=0.7,en;q=0.6',
-    'Cache-Control': 'no-cache',
-    Pragma: 'no-cache',
-    ...(referer ? { Referer: referer } : {}),
-  };
+async function curseForgeOfficialDownloadUrl(pageUrl: URL) {
+  const target = curseForgeTarget(pageUrl);
+  if (!target) return null;
+
+  const search = await searchCurseForgeProjects({
+    query: '', offset: 0, limit: 5, index: 'relevance',
+    classId: CURSEFORGE_MODPACK_CLASS_ID, slug: target.slug,
+  });
+  const project = search.data.find((entry) => entry.slug.toLowerCase() === target.slug.toLowerCase()) ?? search.data[0];
+  if (!project) throw new Error(`CurseForge 官方 API 找不到模組包：${target.slug}`);
+  if (project.allowModDistribution === false) {
+    throw new Error('此 CurseForge 模組包作者未允許第三方散布，請改由原始 CurseForge 頁面下載後再上傳 Server Pack ZIP');
+  }
+
+  let selected = target.fileId ? await getCurseForgeFile(project.id, target.fileId) : null;
+  if (!selected) {
+    const response = await getCurseForgeFiles(project.id, { pageSize: 50 });
+    selected = response.data.find((file) => file.isServerPack === true)
+      ?? response.data.find((file) => file.serverPackFileId != null)
+      ?? null;
+  }
+  if (!selected) throw new Error('CurseForge 官方 API 沒有找到可直接安裝的 Server Pack；請選擇有 Server Pack 的版本或手動上傳 ZIP');
+
+  const serverFile = selected.serverPackFileId != null
+    ? await getCurseForgeFile(project.id, selected.serverPackFileId)
+    : selected;
+  if (!serverFile.isServerPack && selected.serverPackFileId == null) {
+    throw new Error('所選 CurseForge 檔案不是 Server Pack，且沒有 serverPackFileId；請改選提供 Server Pack 的版本');
+  }
+  return getCurseForgeDownloadUrl(project.id, serverFile.id);
 }
 
 async function responseTextWithLimit(response: Response, limit = MAX_HTML_BYTES) {
@@ -437,110 +454,10 @@ async function responseTextWithLimit(response: Response, limit = MAX_HTML_BYTES)
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > limit) throw new Error('CurseForge 回應內容過大，無法安全解析');
+    if (total > limit) throw new Error('遠端回應內容過大，無法安全解析');
     chunks.push(Buffer.from(value));
   }
   return Buffer.concat(chunks).toString('utf8');
-}
-
-function projectIdFromHtml(html: string) {
-  const normalized = html.replace(/\\u002F/gi, '/').replace(/\\\//g, '/').replace(/&quot;/g, '"');
-  const patterns = [
-    /["']projectId["']\s*:\s*(\d{4,})/i,
-    /["']projectID["']\s*:\s*(\d{4,})/i,
-    /["']identifier["']\s*:\s*["'](\d{4,})["']/i,
-    /Project\s*ID[^0-9]{0,80}(\d{4,})/i,
-  ];
-  for (const pattern of patterns) {
-    const found = normalized.match(pattern)?.[1];
-    if (found) return Number(found);
-  }
-  return null;
-}
-
-async function fetchCurseForgeJson(url: URL, referer?: string) {
-  try {
-    const response = await fetch(url, {
-      headers: curseForgeHeaders(referer, 'application/json,text/plain;q=0.9,*/*;q=0.6'),
-      redirect: 'follow',
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) return null;
-    const text = await responseTextWithLimit(response, 12 * 1024 * 1024);
-    return JSON.parse(text) as any;
-  } catch { return null; }
-}
-
-async function resolveCurseForgeProjectId(url: URL) {
-  const target = curseForgeTarget(url);
-  if (!target) return null;
-  const projectUrl = new URL(target.projectBase, url.origin);
-  try {
-    const response = await fetch(projectUrl, {
-      headers: curseForgeHeaders(url.toString()), redirect: 'follow', signal: AbortSignal.timeout(30_000),
-    });
-    if (response.ok) {
-      const found = projectIdFromHtml(await responseTextWithLimit(response));
-      if (found) return found;
-    }
-  } catch { /* fall through to the public website JSON endpoint */ }
-
-  const search = new URL('/api/v1/mods/search', url.origin);
-  search.searchParams.set('gameId', '432');
-  search.searchParams.set('slug', target.slug);
-  search.searchParams.set('pageSize', '50');
-  const payload = await fetchCurseForgeJson(search, projectUrl.toString());
-  const rows = Array.isArray(payload?.data) ? payload.data : [];
-  const exact = rows.find((entry: any) => String(entry?.slug ?? '').toLowerCase() === target.slug.toLowerCase()) ?? rows[0];
-  const id = Number(exact?.id ?? exact?.projectId ?? 0);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
-function chooseCurseForgeServerFile(files: any[]) {
-  const direct = files.find((entry) => entry?.isServerPack === true)
-    ?? files.find((entry) => /(^|[\s._-])server([\s._-]|$)/i.test(`${entry?.displayName ?? ''} ${entry?.fileName ?? ''}`));
-  const linkedId = Number(direct?.id ?? 0);
-  if (Number.isInteger(linkedId) && linkedId > 0) return linkedId;
-  for (const entry of files) {
-    const serverPackId = Number(entry?.serverPackFileId ?? entry?.serverPackFileID ?? 0);
-    if (Number.isInteger(serverPackId) && serverPackId > 0) return serverPackId;
-  }
-  return null;
-}
-
-async function curseForgeApiDownloadUrl(pageUrl: URL) {
-  const target = curseForgeTarget(pageUrl);
-  if (!target) return null;
-  const projectId = await resolveCurseForgeProjectId(pageUrl);
-  if (!projectId) return null;
-  let fileId = target.fileId;
-  if (!fileId) {
-    const filesUrl = new URL(`/api/v1/mods/${projectId}/files`, pageUrl.origin);
-    filesUrl.searchParams.set('pageIndex', '0');
-    filesUrl.searchParams.set('pageSize', '50');
-    filesUrl.searchParams.set('sort', 'dateCreated');
-    filesUrl.searchParams.set('sortDescending', 'true');
-    filesUrl.searchParams.set('removeAlphas', 'false');
-    const payload = await fetchCurseForgeJson(filesUrl, new URL(target.projectBase, pageUrl.origin).toString());
-    const rows = Array.isArray(payload?.data) ? payload.data : [];
-    fileId = chooseCurseForgeServerFile(rows);
-  }
-  if (!fileId) return null;
-  return new URL(`/api/v1/mods/${projectId}/files/${fileId}/download`, pageUrl.origin);
-}
-
-function curseForgeRestrictedError(status: number, url: URL) {
-  return new Error(`CurseForge 阻擋面板直接抓取（HTTP ${status}）。BlockPilot 已嘗試檔案頁與網站下載端點，但 CurseForge 現行下載限制仍拒絕伺服器端請求。請按「在瀏覽器開啟」下載 Server Pack ZIP，再拖曳上傳；原網址：${url.toString()}`);
-}
-
-function curseForgeDownloadPage(url: URL) {
-  if (!/(^|\.)curseforge\.com$/i.test(url.hostname)) return null;
-  const match = url.pathname.match(/^(\/minecraft\/modpacks\/[^/]+)\/files\/(\d+)\/?$/i);
-  if (!match) return null;
-  const next = new URL(url.toString());
-  next.pathname = `${match[1]}/download/${match[2]}`;
-  next.search = '';
-  return next;
 }
 
 function fileNameFromResponse(response: Response, url: URL) {
@@ -551,102 +468,48 @@ function fileNameFromResponse(response: Response, url: URL) {
   return sanitizeFileName(candidate);
 }
 
-function curseForgeProjectBase(pageUrl: URL) {
-  if (!/(^|\.)curseforge\.com$/i.test(pageUrl.hostname)) return null;
-  const match = pageUrl.pathname.match(/^(\/minecraft\/modpacks\/[^/]+)/i);
-  return match?.[1] ?? null;
-}
-
 function directUrlFromHtml(html: string, pageUrl: URL) {
   const normalized = html.replace(/\\u002F/gi, '/').replace(/\\\//g, '/').replace(/&amp;/g, '&');
   const matches = normalized.match(/https:\/\/[^"'<>\s]+(?:\.mrpack|\.zip)(?:\?[^"'<>\s]*)?/gi) ?? [];
-  const preferred = matches.find((value) => /forgecdn\.net|curseforge\.com|cdn\.modrinth\.com/i.test(value)) ?? matches[0];
+  const preferred = matches.find((value) => /cdn\.modrinth\.com|forgecdn\.net/i.test(value)) ?? matches[0];
   if (preferred) return new URL(preferred, pageUrl);
-
-  const base = curseForgeProjectBase(pageUrl);
-  if (base) {
-    const serverPackFileId = normalized.match(/["']serverPackFileId["']\s*:\s*(\d+)/i)?.[1];
-    if (serverPackFileId) return new URL(`${base}/download/${serverPackFileId}`, pageUrl.origin);
-
-    const objectPatterns = [
-      /["']id["']\s*:\s*(\d+)[^{}]{0,700}["']isServerPack["']\s*:\s*true/ig,
-      /["']isServerPack["']\s*:\s*true[^{}]{0,700}["']id["']\s*:\s*(\d+)/ig,
-    ];
-    for (const pattern of objectPatterns) {
-      const found = pattern.exec(normalized)?.[1];
-      if (found) return new URL(`${base}/download/${found}`, pageUrl.origin);
-    }
-
-    const hrefPattern = /href=["']([^"']*\/files\/(\d+)[^"']*)["']/ig;
-    for (const match of normalized.matchAll(hrefPattern)) {
-      const index = match.index ?? 0;
-      const context = normalized.slice(Math.max(0, index - 350), index + match[0].length + 350);
-      if (/server\s*pack|server\s*files|伺服器/i.test(context)) return new URL(match[1]!, pageUrl);
-    }
-  }
-
-  const relative = normalized.match(/href=["']([^"']*\/download\/\d+[^"']*)["']/i)?.[1];
+  const relative = normalized.match(/href=["']([^"']+\.(?:mrpack|zip)(?:\?[^"']*)?)["']/i)?.[1];
   return relative ? new URL(relative, pageUrl) : null;
 }
 
 async function fetchRemoteArchive(initialUrl: string, target: string) {
   let current = await assertSafeRemoteUrl(initialUrl);
-  let referer: string | undefined;
-  let curseForgeApiAttempted = false;
-  const cookies = new Map<string, string>();
+
+  // CurseForge page URLs are resolved exclusively through the approved
+  // official Core API. BlockPilot never scrapes CurseForge HTML/API pages.
+  if (curseForgeTarget(current)) {
+    const officialDownload = await curseForgeOfficialDownloadUrl(current);
+    if (!officialDownload) throw new Error('無法由 CurseForge 官方 API 解析此模組包網址');
+    current = await assertSafeRemoteUrl(officialDownload);
+  }
 
   for (let redirect = 0; redirect < 10; redirect += 1) {
-    if (!curseForgeApiAttempted && curseForgeTarget(current)) {
-      curseForgeApiAttempted = true;
-      const apiDownload = await curseForgeApiDownloadUrl(current);
-      if (apiDownload) {
-        referer = current.toString();
-        current = await assertSafeRemoteUrl(apiDownload.toString());
-      } else {
-        const transformed = curseForgeDownloadPage(current);
-        if (transformed) {
-          referer = current.toString();
-          current = await assertSafeRemoteUrl(transformed.toString());
-        }
-      }
-    }
-
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10 * 60_000);
     let response: Response;
     try {
-      const cookie = [...cookies].map(([name, value]) => `${name}=${value}`).join('; ');
       response = await fetch(current, {
-        headers: isCurseForgeHost(current)
-          ? { ...curseForgeHeaders(referer, 'application/zip,application/octet-stream,application/json;q=0.9,text/html;q=0.8,*/*;q=0.5'), ...(cookie ? { Cookie: cookie } : {}) }
-          : {
-            'User-Agent': config.remoteArchiveUserAgent || config.modrinthUserAgent,
-            Accept: 'application/zip, application/octet-stream, text/html;q=0.8, */*;q=0.5',
-          },
+        headers: {
+          'User-Agent': config.remoteArchiveUserAgent || config.modrinthUserAgent,
+          Accept: 'application/zip, application/octet-stream, application/json;q=0.9, text/html;q=0.8, */*;q=0.5',
+        },
         redirect: 'manual', signal: controller.signal,
       });
     } finally { clearTimeout(timer); }
 
-    const getSetCookie = (response.headers as any).getSetCookie?.bind(response.headers);
-    const setCookies: string[] = getSetCookie ? getSetCookie() : response.headers.get('set-cookie') ? [response.headers.get('set-cookie')!] : [];
-    for (const raw of setCookies) {
-      const pair = raw.split(';', 1)[0] ?? '';
-      const separator = pair.indexOf('=');
-      if (separator > 0) cookies.set(pair.slice(0, separator).trim(), pair.slice(separator + 1).trim());
-    }
-
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location');
       if (!location) throw new Error(`遠端下載重新導向缺少 Location（HTTP ${response.status}）`);
-      referer = current.toString();
       current = await assertSafeRemoteUrl(new URL(location, current).toString());
       continue;
     }
 
-    if (!response.ok || !response.body) {
-      if (isCurseForgeHost(current) && [401, 403, 429].includes(response.status)) throw curseForgeRestrictedError(response.status, current);
-      throw new Error(`遠端模組包下載失敗：HTTP ${response.status}`);
-    }
+    if (!response.ok || !response.body) throw new Error(`遠端模組包下載失敗：HTTP ${response.status}`);
 
     const type = (response.headers.get('content-type') ?? '').toLowerCase();
     if (type.includes('application/json')) {
@@ -655,7 +518,6 @@ async function fetchRemoteArchive(initialUrl: string, target: string) {
       try { payload = JSON.parse(text); } catch { /* handled below */ }
       const found = payload?.data?.downloadUrl ?? payload?.data?.url ?? payload?.downloadUrl ?? payload?.url ?? (typeof payload?.data === 'string' ? payload.data : null);
       if (typeof found === 'string' && /^https:\/\//i.test(found)) {
-        referer = current.toString();
         current = await assertSafeRemoteUrl(found);
         continue;
       }
@@ -665,11 +527,7 @@ async function fetchRemoteArchive(initialUrl: string, target: string) {
     if (type.includes('text/html')) {
       const html = await responseTextWithLimit(response);
       const found = directUrlFromHtml(html, current);
-      if (!found) {
-        if (isCurseForgeHost(current)) throw curseForgeRestrictedError(403, current);
-        throw new Error('此網頁沒有可辨識的 Server Pack 下載連結；請改貼直接 .zip／.mrpack 網址或上傳壓縮檔');
-      }
-      referer = current.toString();
+      if (!found) throw new Error('此網頁沒有可辨識的 Server Pack 下載連結；請改貼直接 .zip／.mrpack 網址或上傳壓縮檔');
       current = await assertSafeRemoteUrl(found.toString());
       continue;
     }
@@ -697,6 +555,7 @@ export async function createArchiveImportFromUrl(sourceUrl: string) {
     throw error;
   }
 }
+
 
 function extractServerPack(archiveFile: string, directory: string) {
   const entries = zipEntries(archiveFile);
@@ -751,25 +610,37 @@ function copyMissing(source: string, target: string) {
   }
 }
 
-function fallbackSelection(analysis: ArchiveImportInfo, options: ArchiveInstallOptions) {
+async function fallbackSelection(analysis: ArchiveImportInfo, options: ArchiveInstallOptions) {
   const requested = options.fallbackCoreType && options.fallbackCoreType !== 'auto' ? options.fallbackCoreType : analysis.loader;
   if (requested === 'quilt') throw new Error('此模組包使用 Quilt Loader，目前尚未支援自動補核心');
   const software = (requested ?? 'auto') as 'auto' | ServerSoftware;
   const minecraftVersion = options.fallbackMinecraftVersion?.trim() || analysis.minecraftVersion || '';
-  const loaderVersion = options.fallbackLoaderVersion?.trim() || analysis.loaderVersion || '';
+  let loaderVersion = options.fallbackLoaderVersion?.trim() || analysis.loaderVersion || '';
   if (software === 'auto' || !minecraftVersion) {
-    throw new Error('壓縮檔沒有可直接啟動的核心；請指定核心類型與 Minecraft 版本後再安裝');
+    throw new Error('壓縮檔沒有可直接啟動的核心，且無法從模組包版本資料判斷 Loader／Minecraft 版本');
   }
+
+  // Forge / NeoForge Server Pack ZIPs commonly omit the loader installer. If the pack/API only
+  // tells us Loader + Minecraft version, resolve the latest compatible official loader build.
+  // Fabric can also be resolved this way; this keeps CurseForge installation equivalent to the
+  // Modrinth .mrpack path where the required runtime is installed before the pack files.
+  if (!loaderVersion && (software === 'forge' || software === 'neoforge' || software === 'fabric')) {
+    const compatible = await getCompatibleCoreVersions(software, minecraftVersion);
+    loaderVersion = compatible[0] ?? '';
+  }
+
   const version = software === 'forge'
     ? (loaderVersion ? `${minecraftVersion}-${loaderVersion}` : '')
     : software === 'neoforge' ? loaderVersion
       : minecraftVersion;
-  if ((software === 'forge' || software === 'neoforge') && !version) throw new Error(`請提供 ${software === 'forge' ? 'Forge' : 'NeoForge'} Loader 版本`);
+  if ((software === 'forge' || software === 'neoforge') && !version) {
+    throw new Error(`找不到 Minecraft ${minecraftVersion} 可用的 ${software === 'forge' ? 'Forge' : 'NeoForge'} 核心版本`);
+  }
   return { software, minecraftVersion, loaderVersion, version };
 }
 
 async function addFallbackCore(directory: string, analysis: ArchiveImportInfo, options: ArchiveInstallOptions) {
-  const selected = fallbackSelection(analysis, options);
+  const selected = await fallbackSelection(analysis, options);
   const temporary = path.join(path.dirname(directory), `.blockpilot-core-${crypto.randomUUID()}`);
   try {
     await installMinecraftServer({
@@ -783,6 +654,7 @@ async function addFallbackCore(directory: string, analysis: ArchiveImportInfo, o
   } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
   return selected;
 }
+
 
 export async function installImportedArchive(options: ArchiveInstallOptions) {
   if (!options.acceptEula) throw new Error('必須同意 Minecraft EULA 才能安裝模組伺服器包');
@@ -806,10 +678,13 @@ export async function installImportedArchive(options: ArchiveInstallOptions) {
     }
     const extractedFiles = extractServerPack(stored.archivePath, directory);
     let launch;
-    let fallback: ReturnType<typeof fallbackSelection> | null = null;
+    let fallback: Awaited<ReturnType<typeof fallbackSelection>> | null = null;
     try {
       launch = detectMinecraftLaunch({ directory, coreType: 'auto', minMemoryMb: options.minMemoryMb, maxMemoryMb: options.maxMemoryMb });
-    } catch {
+    } catch (error: any) {
+      if (options.allowFallbackCore === false) {
+        throw new Error(error?.message || 'Server Pack 沒有可辨識的啟動腳本；BlockPilot 不會替 CurseForge Server Pack 自動補核心');
+      }
       fallback = await addFallbackCore(directory, stored.analysis, options);
       launch = detectMinecraftLaunch({ directory, coreType: fallback.software, minMemoryMb: options.minMemoryMb, maxMemoryMb: options.maxMemoryMb });
     }

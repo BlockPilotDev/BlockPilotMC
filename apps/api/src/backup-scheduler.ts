@@ -6,7 +6,8 @@
  */
 
 import { audit, db } from './db.js';
-import { createBackup, isBackupRunning, pruneScheduledWorldBackups } from './backup-service.js';
+import { isBackupRunning, pruneScheduledWorldBackups } from './backup-service.js';
+import { createLiveSafeBackup } from './live-backup-service.js';
 import { processManager } from './process-manager.js';
 
 type ScheduledInstance = {
@@ -57,13 +58,8 @@ class BackupScheduler {
   }
 
   private async runWorldBackup(row: ScheduledInstance, startedAt: number) {
-    let savesDisabled = false;
     try {
-      processManager.command(row.id, 'save-off');
-      processManager.command(row.id, 'save-all flush');
-      savesDisabled = true;
-      await new Promise((resolve) => setTimeout(resolve, 1800));
-      const backup = await createBackup(row, {
+      const backup = await createLiveSafeBackup(row, {
         kind: 'scheduled-world', mode: 'worlds', note: '伺服器運行中定時世界存檔備份',
       });
       db.prepare('UPDATE instances SET auto_backup_last_at_ms=?, updated_at=CURRENT_TIMESTAMP WHERE id=?')
@@ -71,11 +67,11 @@ class BackupScheduler {
       pruneScheduledWorldBackups(row.id, row.retention || 24);
       audit(null, 'backup.scheduled-world.create', 'instance', String(row.id), backup);
     } catch (error: any) {
+      // Do not create one failed row every 30 seconds. A failed attempt advances
+      // the scheduler timestamp so the next retry follows the configured interval.
+      db.prepare('UPDATE instances SET auto_backup_last_at_ms=?, updated_at=CURRENT_TIMESTAMP WHERE id=?')
+        .run(startedAt, row.id);
       audit(null, 'backup.scheduled-world.failed', 'instance', String(row.id), { message: error?.message ?? String(error) });
-    } finally {
-      if (savesDisabled && processManager.isRunning(row.id)) {
-        try { processManager.command(row.id, 'save-on'); } catch { /* server stopped while backing up */ }
-      }
     }
   }
 }

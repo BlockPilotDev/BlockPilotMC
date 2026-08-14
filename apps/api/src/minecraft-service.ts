@@ -12,6 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { config, projectRoot } from './config.js';
+import { refreshedSystemEnvironment } from './system-environment.js';
 
 const PAPER_API = 'https://fill.papermc.io/v3';
 const PURPUR_API = 'https://api.purpurmc.org/v2';
@@ -27,7 +28,7 @@ export type JavaInstallation = {
   version: string;
   major: number;
   vendor?: string;
-  source: 'PATH' | 'JAVA_HOME';
+  source: 'PATH' | 'JAVA_HOME' | 'AUTO_DISCOVERY';
 };
 
 export type ServerSoftware = 'paper' | 'purpur' | 'vanilla' | 'fabric' | 'folia' | 'forge' | 'neoforge' | 'velocity';
@@ -97,20 +98,24 @@ function parseJavaOutput(output: string) {
   return { version, major, vendor };
 }
 
-function resolveJavaExecutable(command: string) {
+function resolveJavaExecutable(command: string, env: NodeJS.ProcessEnv) {
   if (path.isAbsolute(command) && fs.existsSync(command)) return command;
   try {
     const resolver = process.platform === 'win32' ? 'where.exe' : 'which';
-    const result = spawnSync(resolver, [command], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    const result = spawnSync(resolver, [command], {
+      encoding: 'utf8', windowsHide: true, timeout: 5000, env,
+    });
     const first = String(result.stdout ?? '').split(/\r?\n/).map((line) => line.trim()).find(Boolean);
     return first || command;
   } catch { return command; }
 }
 
-function inspectJava(command: string, source: JavaInstallation['source']): JavaInstallation | null {
+function inspectJava(command: string, source: JavaInstallation['source'], env: NodeJS.ProcessEnv): JavaInstallation | null {
   try {
-    const executable = resolveJavaExecutable(command);
-    const result = spawnSync(executable, ['-version'], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+    const executable = resolveJavaExecutable(command, env);
+    const result = spawnSync(executable, ['-version'], {
+      encoding: 'utf8', windowsHide: true, timeout: 8000, env,
+    });
     const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
     const parsed = parseJavaOutput(output);
     if (!parsed) return null;
@@ -120,22 +125,69 @@ function inspectJava(command: string, source: JavaInstallation['source']): JavaI
   }
 }
 
-export function detectJavaInstallations(): JavaInstallation[] {
-  const candidates: Array<{ command: string; source: JavaInstallation['source'] }> = [{ command: 'java', source: 'PATH' }];
-  if (process.env.JAVA_HOME) {
-    candidates.push({ command: path.join(process.env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'), source: 'JAVA_HOME' });
+function windowsJavaHomeCandidates(env: NodeJS.ProcessEnv) {
+  if (process.platform !== 'win32') return [] as string[];
+
+  const roots = [
+    path.join(env.ProgramFiles || 'C:\\Program Files', 'Java'),
+    path.join(env.ProgramFiles || 'C:\\Program Files', 'Eclipse Adoptium'),
+    path.join(env.ProgramFiles || 'C:\\Program Files', 'Microsoft'),
+    path.join(env.ProgramFiles || 'C:\\Program Files', 'Amazon Corretto'),
+    path.join(env.ProgramFiles || 'C:\\Program Files', 'Zulu'),
+    path.join(env.ProgramFiles || 'C:\\Program Files', 'BellSoft'),
+    env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Programs', 'Eclipse Adoptium') : '',
+    env.USERPROFILE ? path.join(env.USERPROFILE, '.jdks') : '',
+  ].filter(Boolean);
+
+  const result: string[] = [];
+  for (const root of roots) {
+    try {
+      if (!fs.statSync(root).isDirectory()) continue;
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const home = path.join(root, entry.name);
+        const java = path.join(home, 'bin', 'java.exe');
+        if (fs.existsSync(java)) result.push(java);
+        const nestedJre = path.join(home, 'jre', 'bin', 'java.exe');
+        if (fs.existsSync(nestedJre)) result.push(nestedJre);
+      }
+    } catch {
+      // Missing vendor directories are normal.
+    }
   }
+  return result;
+}
+
+export function detectJavaInstallations(): JavaInstallation[] {
+  // Read current machine/user environment every time. This deliberately avoids a startup
+  // cache so Java installed while BlockPilotMC is running becomes visible immediately.
+  const env = refreshedSystemEnvironment();
+  const candidates: Array<{ command: string; source: JavaInstallation['source'] }> = [
+    { command: 'java', source: 'PATH' },
+  ];
+
+  if (env.JAVA_HOME) {
+    candidates.push({
+      command: path.join(env.JAVA_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java'),
+      source: 'JAVA_HOME',
+    });
+  }
+
+  for (const command of windowsJavaHomeCandidates(env)) {
+    candidates.push({ command, source: 'AUTO_DISCOVERY' });
+  }
+
   const seen = new Set<string>();
   const result: JavaInstallation[] = [];
   for (const candidate of candidates) {
-    const detected = inspectJava(candidate.command, candidate.source);
+    const detected = inspectJava(candidate.command, candidate.source, env);
     if (!detected) continue;
     const key = path.resolve(detected.command).toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(detected);
   }
-  return result.sort((a, b) => b.major - a.major);
+  return result.sort((a, b) => b.major - a.major || a.command.localeCompare(b.command));
 }
 
 export function recommendedJavaVersion(minecraftVersion: string) {
@@ -249,6 +301,37 @@ function softwareMinecraftVersion(software: ServerSoftware, version: string) {
 function softwareRequiredJava(software: ServerSoftware, version: string) {
   if (software === 'velocity') return 21;
   return recommendedJavaVersion(softwareMinecraftVersion(software, version));
+}
+
+
+/**
+ * Return loader/core versions compatible with one Minecraft version. The archive/modpack
+ * converter uses this to preselect the detected version while still allowing an
+ * administrator to choose another compatible build from the official repositories.
+ */
+export async function getCompatibleCoreVersions(
+  software: 'vanilla' | 'fabric' | 'forge' | 'neoforge',
+  minecraftVersion: string,
+): Promise<string[]> {
+  const mc = minecraftVersion.trim();
+  if (!mc) return [];
+  if (software === 'vanilla') return [mc];
+  if (software === 'fabric') {
+    const rows = await fetchJson<Array<{ loader?: { version?: string; stable?: boolean } }>>(`${FABRIC_META}/versions/loader/${encodeURIComponent(mc)}`);
+    return [...new Set(rows.map((row) => String(row.loader?.version ?? '').trim()).filter(Boolean))]
+      .sort(compareVersionsDesc).slice(0, 100);
+  }
+  if (software === 'forge') {
+    const xml = await fetchText(FORGE_METADATA);
+    return mavenVersions(xml)
+      .filter((version) => version.startsWith(`${mc}-`))
+      .map((version) => version.slice(mc.length + 1))
+      .sort(compareVersionsDesc).slice(0, 100);
+  }
+  const xml = await fetchText(NEOFORGE_METADATA);
+  return mavenVersions(xml)
+    .filter((version) => neoForgeMinecraftVersion(version) === mc)
+    .sort(compareVersionsDesc).slice(0, 100);
 }
 
 export async function getPaperCatalog(): Promise<PaperCatalog> {
@@ -698,23 +781,37 @@ function versionArgCandidate(directory: string, coreType: 'forge' | 'neoforge') 
 }
 
 function scriptCandidate(directory: string): LaunchCandidate | null {
-  const names = process.platform === 'win32'
-    ? ['run.bat', 'start.bat', 'start-server.bat', 'server.bat']
-    : ['run.sh', 'start.sh', 'start-server.sh', 'server.sh'];
+  const extension = process.platform === 'win32' ? /\.(?:bat|cmd)$/i : /\.sh$/i;
+  const preferred = /^(?:run|start|launch|server|start[-_]?server|server[-_]?start)\.(?:bat|cmd|sh)$/i;
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && extension.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((a, b) => {
+        const aPreferred = preferred.test(a) ? 1 : 0;
+        const bPreferred = preferred.test(b) ? 1 : 0;
+        if (aPreferred !== bPreferred) return bPreferred - aPreferred;
+        const rank = (name: string) => /start[-_]?server/i.test(name) ? 0 : /^run\./i.test(name) ? 1 : /^start\./i.test(name) ? 2 : 3;
+        return rank(a) - rank(b) || a.localeCompare(b);
+      });
+  } catch { return null; }
+
   for (const name of names) {
+    if (!preferred.test(name)) continue;
     const filePath = path.join(directory, name);
     if (!readableFile(filePath)) continue;
-    const text = safeRead(filePath).toLowerCase();
-    const coreType: MinecraftCoreType = text.includes('neoforge') ? 'neoforge'
-      : text.includes('minecraftforge') || text.includes('forge') ? 'forge'
-        : text.includes('fabric') ? 'fabric' : text.includes('velocity') ? 'velocity' : text.includes('folia') ? 'folia' : 'custom';
+    const scriptText = safeRead(filePath).toLowerCase();
+    const coreType: MinecraftCoreType = scriptText.includes('neoforge') ? 'neoforge'
+      : scriptText.includes('minecraftforge') || scriptText.includes('forge') ? 'forge'
+        : scriptText.includes('fabric') ? 'fabric' : scriptText.includes('velocity') ? 'velocity' : scriptText.includes('folia') ? 'folia' : 'custom';
     return {
       coreType,
       entryType: 'script',
       entrypoint: name,
-      score: coreType === 'custom' ? 220 : 480,
-      version: minecraftVersionFromText(text) ?? minecraftVersionFromLogs(directory),
-      evidence: `找到啟動腳本 ${name}`,
+      score: coreType === 'custom' ? 520 : 760,
+      version: minecraftVersionFromText(scriptText) ?? minecraftVersionFromLogs(directory),
+      evidence: `找到作者提供的啟動腳本 ${name}`,
     };
   }
   return null;
@@ -785,9 +882,11 @@ function candidateCommand(candidate: LaunchCandidate, java: JavaInstallation, mi
     const userArgs = readableFile(path.join(directory, 'user_jvm_args.txt')) ? '@user_jvm_args.txt ' : '';
     return `${javaCommand} ${userArgs}${memory} ${quoteArgumentFile(candidate.entrypoint)} nogui`;
   }
+  // Author-provided Server Pack scripts may bootstrap/install Forge/NeoForge on first launch.
+  // Do not append custom arguments; execute the script exactly as the pack author shipped it.
   return process.platform === 'win32'
-    ? `${quoteRelative(candidate.entrypoint)} nogui`
-    : `bash ${quoteRelative(candidate.entrypoint)} nogui`;
+    ? quoteRelative(candidate.entrypoint)
+    : `bash ${quoteRelative(candidate.entrypoint)}`;
 }
 
 export function detectMinecraftLaunch(options: {

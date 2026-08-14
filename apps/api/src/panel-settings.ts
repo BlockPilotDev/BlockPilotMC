@@ -12,6 +12,7 @@ import path from 'node:path';
 import { config, envPath } from './config.js';
 import { db } from './db.js';
 import { localIpv4Addresses } from './network-access.js';
+import { readBackupStorageStatus, updateBackupStorageDirectory } from './backup-storage.js';
 
 const brandingDirectory = path.join(config.dataDir, 'branding');
 
@@ -28,6 +29,12 @@ export type AdminPanelSettings = PublicPanelSettings & {
   effectiveBindIp: string;
   availableIpv4: string[];
   restartRequired: boolean;
+  backupStorageDirectory: string;
+  backupStorageDefaultDirectory: string;
+  backupStorageIsDefault: boolean;
+  backupStorageExists: boolean;
+  backupStorageWritable: boolean;
+  backupStorageFreeBytes: number | null;
 };
 
 const defaults = {
@@ -125,6 +132,7 @@ export function readAdminPanelSettings(): AdminPanelSettings {
   const configuredHost = envValue('HOST') || config.host;
   return {
     ...publicSettings,
+    ...readBackupStorageStatus(),
     port: Number.isInteger(configuredPort) && configuredPort >= 1 && configuredPort <= 65535 ? configuredPort : config.port,
     bindIp: configuredHost === '0.0.0.0' ? '' : configuredHost,
     effectiveBindIp: config.host,
@@ -142,6 +150,11 @@ export function updateAppearanceSettings(input: {
   setSetting('loginSubtitle', input.loginSubtitle.trim());
   setSetting('backgroundOpacity', String(Math.max(0, Math.min(80, Math.round(input.backgroundOpacity)))));
   return readPublicPanelSettings();
+}
+
+export function updateBackupStorageSettings(input: { directory: string }): AdminPanelSettings {
+  updateBackupStorageDirectory(input.directory);
+  return readAdminPanelSettings();
 }
 
 export function updateNetworkSettings(input: { port: number; bindIp: string }): AdminPanelSettings {

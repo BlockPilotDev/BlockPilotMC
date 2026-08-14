@@ -47,3 +47,8 @@ npm run verify
 ## 問題回報
 
 一般錯誤可使用 Issue 範本。安全漏洞請依 [SECURITY.md](SECURITY.md) 私下回報。
+
+
+## CurseForge API contribution rule
+
+Contributors and derivative-project maintainers must never submit a usable CurseForge API Key, encrypted owner credential, runtime SQLite database, JWT secret, or other third-party credential. Any fork that enables CurseForge integration must apply for its own approved API Key and comply with the current CurseForge 3rd Party API Terms. See `docs/CURSEFORGE_API_POLICY.md`.

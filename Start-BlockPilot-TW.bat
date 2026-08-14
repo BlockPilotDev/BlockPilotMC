@@ -1,6 +1,6 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.4
+REM BlockPilot Minecraft Panel v1.0.5
 REM 功能說明：檢查 npm、安裝相依套件、建置專案，並將 WEB 與 API 控制台分開顯示。
 REM 維護原則：分離控制台的啟動流程若有調整，必須同步更新公開文件。
 
@@ -93,7 +93,7 @@ if not exist "scripts\windows\Start-BlockPilot-API.cmd" (
 REM The previous API health check intentionally returns ERRORLEVEL 1 when no API is running.
 REM START can preserve that old value even after opening the console successfully, so clear it first.
 "%ComSpec%" /d /c exit 0
-start "BlockPilotMC API - 中文繁體" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd" zh-TW
+call "%CD%\scripts\windows\Start-BlockPilot-API.cmd" zh-TW
 if errorlevel 1 (
   echo [錯誤] 無法開啟獨立 API 控制台。
   exit /b 1
@@ -135,7 +135,7 @@ exit /b 0
 
 :PrintHeader
 echo ============================================================
-echo   BlockPilotMC v1.0.4
+echo   BlockPilotMC v1.0.5
 echo   WEB 啟動控制台 - 中文繁體
 echo ============================================================
 echo.

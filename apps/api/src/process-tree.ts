@@ -21,6 +21,8 @@ export type ProcessEntry = {
   creationTimeMs?: number | null;
   cpuTime100ns?: number | null;
   memoryBytes?: number | null;
+  /** Time when this OS process snapshot was actually collected. Cached rows keep the same value. */
+  sampledAtMs?: number | null;
 };
 
 type WindowsProcessJson = {
@@ -64,7 +66,7 @@ function numberOrNull(value: unknown) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function mapWindowsRows(parsed: WindowsProcessJson | WindowsProcessJson[] | null): ProcessEntry[] {
+function mapWindowsRows(parsed: WindowsProcessJson | WindowsProcessJson[] | null, sampledAtMs: number): ProcessEntry[] {
   if (!parsed) return [];
   const rows = Array.isArray(parsed) ? parsed : [parsed];
   return rows.map((row) => {
@@ -79,6 +81,7 @@ function mapWindowsRows(parsed: WindowsProcessJson | WindowsProcessJson[] | null
       creationTimeMs: numberOrNull(row.CreationTimeMs),
       cpuTime100ns: kernel + user,
       memoryBytes: numberOrNull(row.WorkingSetSize),
+      sampledAtMs,
     };
   }).filter((row) => Number.isInteger(row.pid) && row.pid > 0 && Number.isInteger(row.parentPid));
 }
@@ -88,9 +91,10 @@ async function runWindowsProcessQuery(selectExpression: string): Promise<Process
   const { stdout } = await execFileAsync('powershell.exe', [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command,
   ], { windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' });
+  const sampledAtMs = Date.now();
   const trimmed = stdout.trim();
   if (!trimmed) return [];
-  return mapWindowsRows(JSON.parse(trimmed) as WindowsProcessJson | WindowsProcessJson[] | null);
+  return mapWindowsRows(JSON.parse(trimmed) as WindowsProcessJson | WindowsProcessJson[] | null, sampledAtMs);
 }
 
 async function windowsProcesses(): Promise<ProcessEntry[]> {
@@ -124,6 +128,7 @@ function readLinuxProcess(pid: number): ProcessEntry | null {
       pid, parentPid, name, executable, commandLine,
       cpuTime100ns: ((userTicks + kernelTicks) / clockTicks) * 10_000_000,
       memoryBytes: rssKb * 1024,
+      sampledAtMs: Date.now(),
     };
   } catch {
     return null;

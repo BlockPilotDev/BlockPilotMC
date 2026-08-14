@@ -19,6 +19,7 @@ import {
   createConsoleDecoder, encodeConsoleInput, javaConsoleEncodingOptions, normalizeConsoleEncoding,
   type ConsoleEncoding, type ConsoleEncodingSettings,
 } from './console-encoding.js';
+import { refreshedSystemEnvironment } from './system-environment.js';
 
 type TrackingSource = 'spawned-java' | 'child-java' | 'jar-command-match' | 'waiting-for-java' | 'unavailable';
 
@@ -42,7 +43,7 @@ type Runtime = {
   trackedJavaCommandLine: string | null;
   trackingSource: TrackingSource;
   resolver: Promise<void> | null;
-  metricSample: { pid: number; sampledAt: number; cpuTime100ns: number } | null;
+  metricSample: { pid: number; sampledAt: number; cpuTime100ns: number; cpu: number } | null;
   stopping: boolean;
   inputEncoding: ConsoleEncoding;
   outputEncoding: ConsoleEncoding;
@@ -174,8 +175,27 @@ class ProcessManager extends EventEmitter {
   private runtimes = new Map<number, Runtime>();
   private histories = new Map<number, MetricPoint[]>();
   private consoleSessions = new Map<number, ConsoleSession>();
-  private maxHistoryPoints = 240;
+  // 3 秒一筆，1200 筆約可保留 60 分鐘的 Java PID CPU/RSS 歷史。
+  private maxHistoryPoints = 1200;
+  private metricSamplerBusy = false;
   private consoleHistoryDirectory = path.join(process.env.BLOCKPILOT_ROOT || process.cwd(), 'runtime', 'console-history');
+
+  constructor() {
+    super();
+    // 沒有人開著實體頁面時仍持續抓 Minecraft Java PID 指標。
+    const sampler = setInterval(() => void this.sampleRuntimeMetrics(), 3000);
+    sampler.unref?.();
+  }
+
+  private async sampleRuntimeMetrics() {
+    if (this.metricSamplerBusy || this.runtimes.size === 0) return;
+    this.metricSamplerBusy = true;
+    try {
+      await Promise.all([...this.runtimes.keys()].map((id) => this.status(id).catch(() => null)));
+    } finally {
+      this.metricSamplerBusy = false;
+    }
+  }
 
   private appendLog(id: number, runtime: Runtime, entry: string) {
     runtime.logs.push(entry);
@@ -287,11 +307,14 @@ class ProcessManager extends EventEmitter {
     const expectedJar = java ?? parseExpectedJar(command, directory);
     const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
     const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-lc', command];
+    // Refresh PATH/JAVA_HOME at the moment the server is started. Windows installers
+    // can add Java after BlockPilotMC has already been running for hours.
+    const freshSystemEnv = refreshedSystemEnvironment();
     const consoleEnv = {
-      ...process.env,
-      LANG: process.env.LANG || 'zh_TW.UTF-8',
-      LC_ALL: process.env.LC_ALL || 'zh_TW.UTF-8',
-      JAVA_TOOL_OPTIONS: [process.env.JAVA_TOOL_OPTIONS, ...javaConsoleEncodingOptions({ inputEncoding, outputEncoding })]
+      ...freshSystemEnv,
+      LANG: freshSystemEnv.LANG || 'zh_TW.UTF-8',
+      LC_ALL: freshSystemEnv.LC_ALL || 'zh_TW.UTF-8',
+      JAVA_TOOL_OPTIONS: [freshSystemEnv.JAVA_TOOL_OPTIONS, ...javaConsoleEncodingOptions({ inputEncoding, outputEncoding })]
         .filter(Boolean).join(' '),
     };
     const child = java
@@ -562,7 +585,8 @@ class ProcessManager extends EventEmitter {
   private recordHistory(id: number, point: MetricPoint) {
     const rows = this.histories.get(id) ?? [];
     const last = rows.at(-1);
-    if (last && point.at - last.at < 2500) rows[rows.length - 1] = point;
+    // 歷史約 3 秒一筆；前端每秒讀取目前值不會快速塞滿歷史陣列。
+    if (last && point.at - last.at < 3000) rows[rows.length - 1] = point;
     else rows.push(point);
     if (rows.length > this.maxHistoryPoints) rows.splice(0, rows.length - this.maxHistoryPoints);
     this.histories.set(id, rows);
@@ -597,17 +621,41 @@ class ProcessManager extends EventEmitter {
     return Math.max(0, now - startedAt);
   }
 
-  private cpuPercentage(runtime: Runtime, pid: number, cpuTime100ns: number | null | undefined) {
-    if (!Number.isFinite(cpuTime100ns)) return { cpu: 0, warm: true };
-    const now = Date.now();
+  private cpuPercentage(
+    runtime: Runtime,
+    pid: number,
+    cpuTime100ns: number | null | undefined,
+    sampledAtMs: number | null | undefined,
+  ) {
     const previous = runtime.metricSample;
-    runtime.metricSample = { pid, sampledAt: now, cpuTime100ns: Number(cpuTime100ns) };
-    if (!previous || previous.pid !== pid || now <= previous.sampledAt) return { cpu: 0, warm: true };
-    const elapsed100ns = (now - previous.sampledAt) * 10_000;
-    const used100ns = Math.max(0, Number(cpuTime100ns) - previous.cpuTime100ns);
+    if (!Number.isFinite(cpuTime100ns)) {
+      return { cpu: previous?.pid === pid ? previous.cpu : 0, warm: !previous || previous.pid !== pid };
+    }
+
+    const sampledAt = Number.isFinite(sampledAtMs) ? Number(sampledAtMs) : Date.now();
+    const currentCpuTime = Number(cpuTime100ns);
+
+    // listProcesses() deliberately caches one Win32_Process snapshot for a short period.
+    // The instance page + overview + background sampler can all ask for status during that
+    // same cache window. Consuming the identical cumulative CPU time twice used to produce:
+    //   3.9% -> 0.0% -> 3.7% -> 0.0%
+    // Keep the previously calculated percentage until a genuinely new OS snapshot arrives.
+    if (previous && previous.pid === pid && sampledAt <= previous.sampledAt) {
+      return { cpu: previous.cpu, warm: false };
+    }
+
+    if (!previous || previous.pid !== pid || sampledAt <= previous.sampledAt) {
+      runtime.metricSample = { pid, sampledAt, cpuTime100ns: currentCpuTime, cpu: 0 };
+      return { cpu: 0, warm: true };
+    }
+
+    const elapsed100ns = (sampledAt - previous.sampledAt) * 10_000;
+    const used100ns = Math.max(0, currentCpuTime - previous.cpuTime100ns);
     const logicalProcessors = Math.max(1, os.cpus().length);
-    const cpu = Math.min(100, (used100ns / elapsed100ns / logicalProcessors) * 100);
-    return { cpu: Number.isFinite(cpu) ? cpu : 0, warm: false };
+    const calculated = Math.min(100, (used100ns / elapsed100ns / logicalProcessors) * 100);
+    const cpu = Number.isFinite(calculated) ? calculated : previous.cpu;
+    runtime.metricSample = { pid, sampledAt, cpuTime100ns: currentCpuTime, cpu };
+    return { cpu, warm: false };
   }
 
   async status(id: number): Promise<MetricStatus> {
@@ -646,7 +694,7 @@ class ProcessManager extends EventEmitter {
       uptime = this.runtimeUptime(runtime, row.creationTimeMs ?? runtime.trackedJavaCreationTimeMs);
       runtime.trackedJavaExecutable = row.executable ?? runtime.trackedJavaExecutable ?? row.name;
       runtime.trackedJavaCommandLine = row.commandLine ?? runtime.trackedJavaCommandLine;
-      const measured = this.cpuPercentage(runtime, row.pid, row.cpuTime100ns);
+      const measured = this.cpuPercentage(runtime, row.pid, row.cpuTime100ns, row.sampledAtMs);
       return this.capture(id, {
         running: true,
         cpu: Math.max(0, measured.cpu),

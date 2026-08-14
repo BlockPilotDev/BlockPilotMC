@@ -10,7 +10,7 @@ import {
   Activity, AlertTriangle, Archive, Box, Check, ChevronLeft, ChevronRight, CircleStop, Command, Copy,
   Cpu, Download, FileText, Gauge, HardDrive, Info, LoaderCircle, LogOut, Moon,
   Palette, Play, Plus, RefreshCw, RotateCcw, Save, Server, Settings, ShieldCheck, Bell, XCircle, Clock, Eye, EyeOff, Languages, ChevronDown,
-  SlidersHorizontal, Sun, Terminal, Trash2, Puzzle, Search, Package, Wifi, Power, PowerOff, ArrowUpCircle, ArrowDownCircle, Users, KeyRound, UserPlus, X, Upload, Link2,
+  SlidersHorizontal, Sun, Terminal, Trash2, Puzzle, Search, Package, Wifi, Power, PowerOff, ArrowUpCircle, ArrowDownCircle, Users, UserRound, KeyRound, UserPlus, X, Upload, Link2,
   Github, MessageCircle, Image as ImageIcon, Network, Send,
 } from 'lucide-react';
 import { api, auth, downloadFile, rememberedCredentials, wsUrl, type AuthSessionInfo } from './api';
@@ -20,8 +20,8 @@ import {
   localeOptions, setAppLocale, translateText, type AppLocale,
 } from './i18n';
 import type {
-  AddonSearchResponse, AddonSearchResult, AddonUpdate, AddonVersionsResponse, CrossplayInstallResponse, InstalledAddonResponse,
-  AdminPanelSettings, ArchiveImportInfo, AuditResponse, ConsoleEncoding, DiscordCommandKey, DiscordIntegrationSettings, DiscordSecretRevealResponse, DiscordTpsResult, DiscordIntegrationResponse, BackupPolicy, BackupRecord, DashboardResponse, DirectoryStatus, FileItem, Instance, LaunchDetection, MetricPoint, ModpackProvider, ModpackProviderStatus, ModpackSearchResponse, ModpackSearchResult, ModpackVersion, PropertyCategory, PropertyDefinition, PublicPanelSettings, ServerPropertiesResponse, ServerSoftware, SoftwareCatalog, SystemDiagnostics, UserAccount,
+  AddonAnalysisResponse, AddonProvider, AddonSearchResponse, AddonSearchResult, AddonUpdate, AddonVersionsResponse, CrossplayInstallResponse, InstalledAddonResponse,
+  AdminPanelSettings, ArchiveImportInfo, CurseForgeUrlResolveResponse, AuditResponse, ConsoleEncoding, DiscordCommandKey, DiscordIntegrationSettings, DiscordSecretRevealResponse, DiscordTpsResult, DiscordIntegrationResponse, BackupPolicy, BackupRecord, DashboardResponse, DirectoryStatus, FileItem, Instance, LaunchDetection, MetricPoint, ModpackProvider, ModpackProviderStatus, ModpackSearchResponse, ModpackSearchResult, ModpackVersion, PropertyCategory, PropertyDefinition, PublicPanelSettings, ServerPropertiesResponse, ServerSoftware, SoftwareCatalog, SystemDiagnostics, UserAccount,
 } from './types';
 
 type View = 'dashboard' | 'servers' | 'instance' | 'backups' | 'users' | 'audit' | 'settings' | 'discord' | 'about';
@@ -31,6 +31,31 @@ type NoticeKind = 'success' | 'warning' | 'error' | 'info';
 type ConsoleColor = 'colorful' | 'classic' | 'green' | 'amber' | 'blue' | 'white';
 type NoticeItem = { id: number; message: string; kind: NoticeKind; createdAt: number };
 type Notify = (message: string, kind?: NoticeKind) => void;
+
+let panelHostTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
+function normalizePanelTimestamp(value: string | number | Date) {
+  if (value instanceof Date) return value;
+  if (typeof value === 'number') return new Date(value);
+  // SQLite CURRENT_TIMESTAMP is UTC but has no timezone suffix.
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)
+    ? `${value.replace(' ', 'T')}Z`
+    : value;
+  return new Date(normalized);
+}
+
+function panelDateTime(value: string | number | Date, timeZone = panelHostTimeZone) {
+  const date = normalizePanelTimestamp(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  try { return date.toLocaleString(browserLocale(), { timeZone }); }
+  catch { return date.toLocaleString(browserLocale()); }
+}
+
+function utcOffsetLabel(minutes: number) {
+  const sign = minutes >= 0 ? '+' : '-';
+  const absolute = Math.abs(minutes);
+  return `UTC${sign}${String(Math.floor(absolute / 60)).padStart(2, '0')}:${String(absolute % 60).padStart(2, '0')}`;
+}
 
 const CONSOLE_ENCODING_OPTIONS: Array<{ value: ConsoleEncoding; label: string }> = [
   { value: 'utf8', label: 'UTF-8' },
@@ -114,7 +139,6 @@ function confidenceLabel(value: LaunchDetection['confidence']) {
   return value === 'high' ? '高可信度' : value === 'medium' ? '中等可信度' : '請人工確認';
 }
 
-
 function coreLabel(coreType?: string) {
   const labels: Record<string, string> = {
     paper: 'Paper', purpur: 'Purpur', vanilla: 'Vanilla', fabric: 'Fabric', folia: 'Folia', forge: 'Forge', neoforge: 'NeoForge', velocity: 'Velocity', modded: '模組服', custom: '自訂核心',
@@ -188,16 +212,30 @@ function MiniResourceTrend({ item }: { item: Instance }) {
   </div>;
 }
 
-function ResourceHistory({ points, memoryLimitBytes = 0, title = 'Java 資源趨勢', description = '顯示最近的 CPU 與記憶體使用狀況。', cpuLabel = 'Java CPU', memoryLabel = 'Java 記憶體 RSS', compact = false }: { points: MetricPoint[]; memoryLimitBytes?: number; title?: string; description?: string; cpuLabel?: string; memoryLabel?: string; compact?: boolean }) {
-  const memoryMax = Math.max(memoryLimitBytes, ...points.map((point) => point.memory), 1);
-  const last = points.at(-1);
-  const first = points[0];
+function ResourceHistory({ points, memoryLimitBytes = 0, title = 'Java 資源趨勢', description = '顯示最近的 CPU 與記憶體使用狀況。', cpuLabel = 'Java CPU', memoryLabel = 'Java 記憶體 RSS', compact = false, historyRanges = [] }: { points: MetricPoint[]; memoryLimitBytes?: number; title?: string; description?: string; cpuLabel?: string; memoryLabel?: string; compact?: boolean; historyRanges?: number[] }) {
+  const [historyRangeMinutes, setHistoryRangeMinutes] = useState(historyRanges[1] ?? historyRanges[0] ?? 0);
+  const historyKey = historyRanges.join(',');
+  useEffect(() => {
+    if (!historyRanges.length) {
+      if (historyRangeMinutes !== 0) setHistoryRangeMinutes(0);
+      return;
+    }
+    if (!historyRanges.includes(historyRangeMinutes)) setHistoryRangeMinutes(historyRanges[1] ?? historyRanges[0]!);
+  }, [historyKey, historyRangeMinutes]);
+
+  const anchorAt = points.at(-1)?.at ?? Date.now();
+  const visiblePoints = historyRangeMinutes > 0
+    ? points.filter((point) => point.at >= anchorAt - historyRangeMinutes * 60_000)
+    : points;
+  const memoryMax = Math.max(memoryLimitBytes, ...visiblePoints.map((point) => point.memory), 1);
+  const last = visiblePoints.at(-1);
+  const first = visiblePoints[0];
   const range = first && last ? Math.max(0, last.at - first.at) : 0;
   return <section className={`resource-history ${compact ? 'compact-resource' : ''}`}>
-    <div className="resource-history-head"><div><h2>{title}</h2><p>{description}</p></div><span>{translateText(points.length ? `最近 ${duration(range)}` : '等待第一筆取樣')}</span></div>
+    <div className="resource-history-head"><div><h2>{title}</h2><p>{description}</p></div>{historyRanges.length ? <div className="resource-history-range"><label>歷史區間<select value={historyRangeMinutes} onChange={(event) => setHistoryRangeMinutes(Number(event.target.value))}>{historyRanges.map((minutes) => <option value={minutes} key={minutes}>{minutes} 分鐘</option>)}</select></label><small>{visiblePoints.length ? `目前顯示 ${duration(range)}` : '等待第一筆取樣'}</small></div> : <span>{translateText(points.length ? `最近 ${duration(range)}` : '等待第一筆取樣')}</span>}</div>
     <div className="resource-chart-grid">
-      <div className="resource-chart-panel"><div className="resource-chart-label"><span><i className="trend-dot cpu" />{cpuLabel}</span><strong>{last ? `${last.cpu.toFixed(1)}%` : '0.0%'}</strong></div><Sparkline points={points} field="cpu" maxValue={100} className="cpu-spark" /><div className="resource-axis"><span>0%</span><span>100%</span></div></div>
-      <div className="resource-chart-panel"><div className="resource-chart-label"><span><i className="trend-dot memory" />{memoryLabel}</span><strong>{last ? bytes(last.memory) : '0 B'}</strong></div><Sparkline points={points} field="memory" maxValue={memoryMax} className="memory-spark" /><div className="resource-axis"><span>0 B</span><span>{bytes(memoryMax)}</span></div></div>
+      <div className="resource-chart-panel"><div className="resource-chart-label"><span><i className="trend-dot cpu" />{cpuLabel}</span><strong>{last ? `${last.cpu.toFixed(1)}%` : '0.0%'}</strong></div><Sparkline points={visiblePoints} field="cpu" maxValue={100} className="cpu-spark" /><div className="resource-axis"><span>0%</span><span>100%</span></div></div>
+      <div className="resource-chart-panel"><div className="resource-chart-label"><span><i className="trend-dot memory" />{memoryLabel}</span><strong>{last ? bytes(last.memory) : '0 B'}</strong></div><Sparkline points={visiblePoints} field="memory" maxValue={memoryMax} className="memory-spark" /><div className="resource-axis"><span>0 B</span><span>{bytes(memoryMax)}</span></div></div>
     </div>
   </section>;
 }
@@ -320,6 +358,7 @@ export function App() {
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem('blockpilot_theme') === 'light' ? 'light' : 'dark');
   const [panelSettings, setPanelSettings] = useState<PublicPanelSettings>(DEFAULT_PUBLIC_SETTINGS);
+  const [, setHostClockRevision] = useState(0);
   const sessionRef = useRef<AuthSessionInfo | null>(auth.session);
   const lastActivitySentRef = useRef(0);
   const notificationRegionRef = useRef<HTMLDivElement | null>(null);
@@ -380,6 +419,21 @@ export function App() {
       sessionRef.current = result.session;
       setSession(result.session);
     }).catch(() => undefined);
+  }, [loggedIn]);
+
+
+  /** 所有面板時間以 BlockPilot 主機電腦的系統時區為準，而不是遠端瀏覽器時區。 */
+  useEffect(() => {
+    if (!loggedIn || !auth.token) return;
+    let disposed = false;
+    const sync = () => void api<{ nowMs: number; timezone: string; utcOffsetMinutes: number }>('/api/system/time').then((result) => {
+      if (disposed) return;
+      panelHostTimeZone = result.timezone || 'UTC';
+      setHostClockRevision((value) => value + 1);
+    }).catch(() => undefined);
+    sync();
+    const timer = window.setInterval(sync, 60_000);
+    return () => { disposed = true; window.clearInterval(timer); };
   }, [loggedIn]);
 
   useEffect(() => {
@@ -513,7 +567,7 @@ export function App() {
         {/* 側欄狀態銘牌只呈現本機面板狀態，不額外呼叫 API，避免增加輪詢負擔。 */}
         <div className="sidebar-system" aria-label="BlockPilot status">
           <div className="sidebar-system-line"><i className="square-led" />PANEL ONLINE</div>
-          <div className="sidebar-system-meta"><span>PANEL VERSION</span><b>v1.0.4</b></div>
+          <div className="sidebar-system-meta"><span>PANEL VERSION</span><b>v1.0.5</b></div>
         </div>
         <div className="sidebar-bottom"><LanguageSwitcher /><button type="button" onClick={() => void endSession()}><LogOut />登出</button></div>
       </aside>
@@ -704,7 +758,7 @@ function Dashboard({ onOpen, notify }: { onOpen: (id: number) => void; notify: N
     { label: 'Node.js 版本', value: data.panel.nodeVersion },
     { label: '面板版本', value: data.panel.panelVersion },
     { label: '登入使用者', value: data.panel.loginUser },
-    { label: '當前時間', value: serverTime.toLocaleString(browserLocale()), note: data.panel.timezone },
+    { label: '當前時間', value: panelDateTime(serverTime, data.panel.timezone), note: `${data.panel.timezone} · ${utcOffsetLabel(data.panel.utcOffsetMinutes)} · 主機電腦系統時間` },
     { label: '作業系統版本', value: data.panel.osVersion },
     { label: '面板監聽', value: data.panel.bindAddress, note: data.panel.lanAccessUrl ? '已允許區域網路連線' : '目前僅限本機連線' },
     { label: '區域網路網址', value: data.panel.lanAccessUrl ?? '僅限本機', note: data.panel.lanAccessUrl ? '手機可使用此網址連線' : '將 HOST 設為 0.0.0.0 後重新啟動', copyValue: data.panel.lanAccessUrl ?? undefined },
@@ -763,7 +817,7 @@ function Dashboard({ onOpen, notify }: { onOpen: (id: number) => void; notify: N
       </article>)}
       {!instances.length && <div className="empty"><Server /><h3>還沒有伺服器</h3><p>按下「新增伺服器」安裝核心、模組包，或匯入現有資料夾。</p><button className="primary inline" onClick={() => setShowCreate(true)}><Plus />新增伺服器</button></div>}
     </div>
-    {showCreate && <CreateModal close={() => setShowCreate(false)} done={() => { setShowCreate(false); void load(); notify('Minecraft 伺服器已建立'); }} />}
+    {showCreate && <CreateModal close={() => setShowCreate(false)} done={() => { setShowCreate(false); void load(); notify('Minecraft 伺服器已建立'); }} notify={notify} />}
     {deleting && <DeleteInstanceModal target={deleting} close={() => setDeleting(null)} done={() => { setDeleting(null); void load(); notify('伺服器實體已刪除'); }} />}
   </>;
 }
@@ -846,7 +900,7 @@ function ServersPage({ onOpen, notify }: { onOpen: (id: number) => void; notify:
       </article>)}
       {!instances.length && <div className="empty"><Server /><h3>還沒有伺服器</h3><p>按下「新增伺服器」安裝核心、模組包，或匯入現有資料夾。</p><button className="primary inline" onClick={() => setShowCreate(true)}><Plus />新增伺服器</button></div>}
     </div>
-    {showCreate && <CreateModal close={() => setShowCreate(false)} done={() => { setShowCreate(false); void load(); notify('Minecraft 伺服器已建立'); }} />}
+    {showCreate && <CreateModal close={() => setShowCreate(false)} done={() => { setShowCreate(false); void load(); notify('Minecraft 伺服器已建立'); }} notify={notify} />}
     {deleting && <DeleteInstanceModal target={deleting} close={() => setDeleting(null)} done={() => { setDeleting(null); void load(); notify('伺服器實體已刪除'); }} />}
   </>;
 }
@@ -855,7 +909,7 @@ function Stat({ icon, label, value, note }: { icon: React.ReactNode; label: stri
   return <div className="stat-card"><div className="stat-icon">{icon}</div><div><span>{label}</span><strong>{value}</strong><small>{note}</small></div></div>;
 }
 
-function CreateModal({ close, done }: { close: () => void; done: () => void }) {
+function CreateModal({ close, done, notify }: { close: () => void; done: () => void; notify: Notify }) {
   const [mode, setMode] = useState<CreateMode>('install');
   const [software, setSoftware] = useState<ServerSoftware>('paper');
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostics | null>(null);
@@ -891,6 +945,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
   const [archiveUrl, setArchiveUrl] = useState('');
   const [archiveBrowserUrl, setArchiveBrowserUrl] = useState('');
   const [archiveInfo, setArchiveInfo] = useState<ArchiveImportInfo | null>(null);
+  const [archiveCurseForgeResolved, setArchiveCurseForgeResolved] = useState(false);
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [archiveDragActive, setArchiveDragActive] = useState(false);
   const [archiveFallbackCore, setArchiveFallbackCore] = useState<'auto' | 'vanilla' | 'fabric' | 'forge' | 'neoforge'>('auto');
@@ -924,14 +979,41 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
   }, [submitting, mode]);
 
   useEffect(() => {
-    api<SystemDiagnostics>('/api/system/diagnostics').then((system) => {
-      setDiagnostics(system);
-      setInstall((current) => ({
-        ...current,
-        directory: current.directory || joinPath(system.defaultBaseDirectory, current.name || 'minecraft-server', system.platform),
-      }));
-      setExisting((current) => ({ ...current, directory: current.directory || system.defaultBaseDirectory }));
-    }).catch((reason) => setError(reason.message));
+    let disposed = false;
+    let initialized = false;
+
+    const javaSignature = (system: SystemDiagnostics) =>
+      system.java.map((item) => `${item.command}|${item.version}|${item.major}|${item.source}`).join('||');
+
+    const refreshDiagnostics = (showError = false) => {
+      api<SystemDiagnostics>('/api/system/diagnostics').then((system) => {
+        if (disposed) return;
+        setDiagnostics((current) => {
+          if (!current) return system;
+          return javaSignature(current) === javaSignature(system)
+            ? current
+            : { ...current, java: system.java };
+        });
+
+        if (!initialized) {
+          initialized = true;
+          setInstall((current) => ({
+            ...current,
+            directory: current.directory || joinPath(system.defaultBaseDirectory, current.name || 'minecraft-server', system.platform),
+          }));
+          setExisting((current) => ({ ...current, directory: current.directory || system.defaultBaseDirectory }));
+        }
+      }).catch((reason) => {
+        if (!disposed && showError) setError(reason.message);
+      });
+    };
+
+    refreshDiagnostics(true);
+    const timer = window.setInterval(() => refreshDiagnostics(false), 4000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
 
@@ -940,6 +1022,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
       .then((result) => setModpackProviders(result.providers))
       .catch(() => setModpackProviders([
         { provider: 'modrinth', configured: true, message: 'Modrinth 可用' },
+        { provider: 'curseforge', configured: false, message: '尚未在面板設定 CurseForge API Key' },
         { provider: 'archive', configured: true, message: '可上傳壓縮檔，或貼上 Server Pack 的下載網址。' },
       ]));
   }, []);
@@ -1062,7 +1145,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
   };
 
   useEffect(() => {
-    if (mode === 'modpack' && modpackProvider === 'modrinth' && !modpackSearch && !modpackSearching) void browseModpacks(1);
+    if (mode === 'modpack' && (modpackProvider === 'modrinth' || modpackProvider === 'curseforge') && !modpackSearch && !modpackSearching) void browseModpacks(1);
   }, [mode, modpackProvider]);
 
   const changeModpackProvider = (provider: ModpackProvider) => {
@@ -1073,6 +1156,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
     setModpackVersionId('');
     setModpackPage(1);
     setArchiveInfo(null);
+    setArchiveCurseForgeResolved(false);
     setArchiveFile(null);
     setArchiveUrl('');
     setArchiveBrowserUrl('');
@@ -1093,7 +1177,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
       const result = await api<{ projectId: string; versions: ModpackVersion[] }>(`/api/modpacks/${encodeURIComponent(pack.projectId)}/versions?provider=${encodeURIComponent(pack.provider)}`);
       setModpackVersions(result.versions);
       setModpackVersionId(result.versions[0]?.versionId ?? '');
-      if (!result.versions.length) setError('此模組包目前沒有可安裝的 .mrpack 版本');
+      if (!result.versions.length) setError(pack.provider === 'curseforge' ? '此 CurseForge 模組包目前沒有可用的 ZIP 版本' : '此模組包目前沒有可安裝的 .mrpack 版本');
     } catch (reason: any) { setError(reason.message); }
     finally { setModpackVersionLoading(false); }
   };
@@ -1109,6 +1193,10 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
   const selectArchiveFile = (file: File | null) => {
     setArchiveFile(file);
     setArchiveInfo(null);
+    setArchiveCurseForgeResolved(false);
+    setSelectedModpack(null);
+    setModpackVersions([]);
+    setModpackVersionId('');
     setArchiveBrowserUrl('');
     setError('');
     if (file && !/\.(zip|mrpack)$/i.test(file.name)) setError('只接受 .zip 或 .mrpack 模組包壓縮檔');
@@ -1118,6 +1206,10 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
     if (!archiveFile) { setError('請先選擇 .zip 或 .mrpack 壓縮檔'); return; }
     setArchiveLoading(true);
     setArchiveInfo(null);
+    setArchiveCurseForgeResolved(false);
+    setSelectedModpack(null);
+    setModpackVersions([]);
+    setModpackVersionId('');
     setError('');
     try {
       const form = new FormData();
@@ -1129,25 +1221,47 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
   };
 
   const analyzeArchiveUrl = async () => {
-    if (!archiveUrl.trim()) { setError('請先貼上 Server Pack 網址'); return; }
+    const value = archiveUrl.trim();
+    if (!value) { setError('請先貼上 Server Pack 或 CurseForge 模組包網址'); return; }
     setArchiveLoading(true);
     setArchiveInfo(null);
+    setArchiveCurseForgeResolved(false);
+    setSelectedModpack(null);
+    setModpackVersions([]);
+    setModpackVersionId('');
     setArchiveBrowserUrl('');
     setError('');
     try {
+      if (/^https:\/\/(?:www\.)?curseforge\.com\/minecraft\/modpacks\//i.test(value)) {
+        const result = await api<CurseForgeUrlResolveResponse>('/api/modpacks/curseforge/resolve-url', {
+          method: 'POST', body: JSON.stringify({ url: value }),
+        });
+        setSelectedModpack(result.project);
+        setModpackVersions(result.versions);
+        setModpackVersionId(result.selectedVersionId ?? '');
+        setArchiveCurseForgeResolved(true);
+        if (!installNameEdited) changeInstallName(result.project.title, false);
+        if (!result.versions.length) setError('此 CurseForge 模組包沒有可辨識的版本檔案');
+        else if (!result.versions.some((entry) => entry.serverPackAvailable)) setError('已取得版本清單，但目前沒有任何版本提供 Server Pack；請改選其他版本或手動上傳作者提供的 Server Pack ZIP。');
+        return;
+      }
+
       const result = await api<ArchiveImportInfo>('/api/modpacks/import/url', {
-        method: 'POST', body: JSON.stringify({ url: archiveUrl.trim() }),
+        method: 'POST', body: JSON.stringify({ url: value }),
       });
       applyArchiveInfo(result);
     } catch (reason: any) {
       setError(reason.message);
-      if (/^https:\/\/(?:www\.)?curseforge\.com\//i.test(archiveUrl.trim())) setArchiveBrowserUrl(archiveUrl.trim());
+      if (/^https:\/\/(?:www\.)?curseforge\.com\//i.test(value)) setArchiveBrowserUrl(value);
     }
     finally { setArchiveLoading(false); }
   };
 
+
   const selectedModpackVersion = modpackVersions.find((version) => version.versionId === modpackVersionId) ?? null;
   const selectedProviderStatus = modpackProviders.find((entry) => entry.provider === modpackProvider);
+  const isBrowseModpackProvider = modpackProvider === 'modrinth' || modpackProvider === 'curseforge';
+  const selectedCurseForgeInstallBlocked = modpackProvider === 'curseforge' && selectedModpack !== null && (selectedProviderStatus?.directInstall === false || selectedModpack.distributionAllowed === false || selectedModpackVersion?.serverPackAvailable !== true);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1159,23 +1273,36 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
         await api('/api/minecraft/install', { method: 'POST', body: JSON.stringify({ ...install, software }) });
       } else if (mode === 'modpack') {
         if (modpackProvider === 'archive') {
-          if (!archiveInfo?.token || !archiveInfo.installable) throw new Error('請先上傳或抓取可安裝的模組包壓縮檔');
-          await api('/api/modpacks/import/install', {
-            method: 'POST',
-            body: JSON.stringify({
-              ...install,
-              token: archiveInfo.token,
-              includeOptionalFiles,
-              fallbackCoreType: archiveFallbackCore,
-              fallbackMinecraftVersion: archiveMinecraftVersion,
-              fallbackLoaderVersion: archiveLoaderVersion,
-            }),
-          });
+          if (archiveCurseForgeResolved) {
+            if (!selectedModpack || !modpackVersionId) throw new Error('請先選擇 CurseForge 模組包版本');
+            if (selectedModpack.distributionAllowed === false) throw new Error('此 CurseForge 模組包作者未允許第三方直接安裝');
+            if (!selectedModpackVersion?.serverPackAvailable) throw new Error('此 CurseForge 版本沒有作者提供的 Server Pack，請改選其他版本');
+            await api('/api/modpacks/install', {
+              method: 'POST',
+              body: JSON.stringify({ ...install, provider: 'curseforge', projectId: selectedModpack.projectId, versionId: modpackVersionId, includeOptionalFiles: false }),
+            });
+          } else {
+            if (!archiveInfo?.token || !archiveInfo.installable) throw new Error('請先上傳或抓取可安裝的模組包壓縮檔');
+            await api('/api/modpacks/import/install', {
+              method: 'POST',
+              body: JSON.stringify({
+                ...install,
+                token: archiveInfo.token,
+                includeOptionalFiles,
+                fallbackCoreType: archiveFallbackCore,
+                fallbackMinecraftVersion: archiveMinecraftVersion,
+                fallbackLoaderVersion: archiveLoaderVersion,
+              }),
+            });
+          }
         } else {
-          if (!selectedModpack || !modpackVersionId) throw new Error('請先選擇 Modrinth 模組包與版本');
+          if (!selectedModpack || !modpackVersionId) throw new Error('請先選擇模組包與版本');
+          if (modpackProvider === 'curseforge' && selectedProviderStatus?.directInstall === false) throw new Error('CurseForge 官方 API 尚未設定，請到「設定 → CurseForge 官方 API」儲存 Key');
+          if (modpackProvider === 'curseforge' && selectedModpack.distributionAllowed === false) throw new Error('此 CurseForge 模組包作者未允許第三方直接安裝');
+          if (modpackProvider === 'curseforge' && !selectedModpackVersion?.serverPackAvailable) throw new Error('此 CurseForge 版本沒有作者提供的 Server Pack，請改選其他版本或手動上傳 Server Pack ZIP');
           await api('/api/modpacks/install', {
             method: 'POST',
-            body: JSON.stringify({ ...install, provider: 'modrinth', projectId: selectedModpack.projectId, versionId: modpackVersionId, includeOptionalFiles }),
+            body: JSON.stringify({ ...install, provider: modpackProvider, projectId: selectedModpack.projectId, versionId: modpackVersionId, includeOptionalFiles: modpackProvider === 'modrinth' ? includeOptionalFiles : false }),
           });
         }
       } else {
@@ -1234,7 +1361,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
       {loadingCatalog && <div className="info-box"><LoaderCircle className="spin" />正在讀取 Java 與 {softwareInfo[software].label} 版本…</div>}
       {!loadingCatalog && diagnostics && <div className={`java-check ${javaReady ? 'ready' : 'warning'}`}>
         <Cpu />
-        <div><strong>{bestJava ? `已偵測 Java ${bestJava.major}` : '未偵測到 Java'}</strong><small>{selectedVersion ? `${software === 'velocity' ? `Velocity ${selectedVersion.version}` : `Minecraft ${selectedVersion.minecraftVersion}`} 建議 Java ${selectedVersion.recommendedJava}` : '請選擇版本'}</small></div>
+        <div><strong>{bestJava ? `已偵測 Java ${bestJava.major}` : '未偵測到 Java'}</strong><small>{selectedVersion ? `${software === 'velocity' ? `Velocity ${selectedVersion.version}` : `Minecraft ${selectedVersion.minecraftVersion}`} 建議 Java ${selectedVersion.recommendedJava}` : '請選擇版本'}</small><small>Java 安裝完成後會自動重新偵測，無須重新啟動 BlockPilotMC。</small></div>
         {javaReady ? <Check /> : <AlertTriangle />}
       </div>}
       <div className="form-grid two">
@@ -1275,39 +1402,39 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
       } 系統會同時建立可追蹤 Java PID 的啟動指令。</div>
     </> : mode === 'modpack' ? <>
       <section className="modpack-browser">
-        <div className="modpack-browser-head"><div><span className="eyebrow">MODPACK INSTALLER</span><h3>選擇模組包來源</h3><p>{modpackProvider === 'modrinth' ? '從 Modrinth 選擇模組包，系統會安裝可用的伺服器檔案與設定。' : '上傳 .mrpack 或 Server Pack ZIP，也可以貼上直接下載網址。'}</p></div></div>
-        <div className="modpack-provider-switch" role="tablist" aria-label="模組包來源"><button type="button" className={modpackProvider === 'modrinth' ? 'active' : ''} onClick={() => changeModpackProvider('modrinth')}>Modrinth 瀏覽</button><button type="button" className={modpackProvider === 'archive' ? 'active' : ''} onClick={() => changeModpackProvider('archive')}>壓縮檔／網址匯入</button></div>
+        <div className="modpack-browser-head"><div><span className="eyebrow">MODPACK INSTALLER</span><h3>選擇模組包來源</h3><p>{modpackProvider === 'modrinth' ? '從 Modrinth 選擇模組包，系統會安裝可用的伺服器檔案與設定。' : modpackProvider === 'curseforge' ? '透過 CurseForge 官方 API 即時搜尋模組包；安裝時只使用作者允許第三方下載且有 Server Pack 的版本。' : '上傳 .mrpack 或 Server Pack ZIP；也可貼上 CurseForge 模組包頁面，由官方 API 解析所有可取得的版本。'}</p></div></div>
+        <div className="modpack-provider-switch" role="tablist" aria-label="模組包來源"><button type="button" className={modpackProvider === 'modrinth' ? 'active' : ''} onClick={() => changeModpackProvider('modrinth')}>Modrinth 瀏覽</button><button type="button" className={modpackProvider === 'curseforge' ? 'active' : ''} disabled={modpackProviders.some((entry) => entry.provider === 'curseforge' && !entry.configured)} onClick={() => changeModpackProvider('curseforge')}>CurseForge 瀏覽</button><button type="button" className={modpackProvider === 'archive' ? 'active' : ''} onClick={() => changeModpackProvider('archive')}>壓縮檔／網址匯入</button></div>
         {/* Provider notices use an `is-*` state namespace so they never inherit
             the solid green styling reserved for action buttons. */}
         {selectedProviderStatus && <div className={`provider-status ${selectedProviderStatus.configured ? 'is-success' : 'is-warning'}`}>{selectedProviderStatus.configured ? <Check /> : <AlertTriangle />}<span>{selectedProviderStatus.message}</span></div>}
-        {modpackProvider === 'modrinth' ? <>
+        {isBrowseModpackProvider ? <>
           <div className="modpack-search-row"><Search /><input value={modpackQuery} onChange={(event) => setModpackQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); void browseModpacks(1); } }} placeholder="搜尋 Better MC、All the Mods、Cobblemon…" /><select value={modpackSort} onChange={(event) => setModpackSort(event.target.value as typeof modpackSort)}><option value="downloads">熱門下載</option><option value="updated">最近更新</option><option value="newest">最新發布</option><option value="follows">最多追蹤／人氣</option><option value="relevance">搜尋相關度</option></select><button type="button" className="primary" disabled={modpackSearching} onClick={() => void browseModpacks(1)}>{modpackSearching ? '搜尋中…' : '搜尋'}</button></div>
           {modpackSearch && <>
             <div className="modpack-search-summary"><span>{translateText(`找到 ${modpackSearch.total.toLocaleString()} 個模組包`)}</span><span>{translateText(`第 ${modpackPage}／${Math.max(1, Math.ceil(modpackSearch.total / modpackSearch.limit))} 頁`)}</span></div>
-            <div className="modpack-grid">{modpackSearch.results.map((pack) => <button type="button" className={`modpack-card ${selectedModpack?.projectId === pack.projectId ? 'selected' : ''}`} key={`${pack.provider}-${pack.projectId}`} onClick={() => void chooseModpack(pack)}>{pack.iconUrl ? <img src={pack.iconUrl} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <div className="modpack-placeholder"><Package /></div>}<div><div className="modpack-title-line"><strong>{pack.title}</strong><span className="provider-badge modrinth">Modrinth</span></div><small>by {pack.author}</small><p>{pack.description}</p><span>{translateText(`${compactNumber(pack.downloads)} 次下載`)} · {serverSideLabel(pack.serverSide)}</span></div></button>)}</div>
+            <div className="modpack-grid">{modpackSearch.results.map((pack) => <button type="button" className={`modpack-card ${selectedModpack?.projectId === pack.projectId && selectedModpack?.provider === pack.provider ? 'selected' : ''}`} key={`${pack.provider}-${pack.projectId}`} onClick={() => void chooseModpack(pack)}>{pack.iconUrl ? <img src={pack.iconUrl} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <div className="modpack-placeholder"><Package /></div>}<div><div className="modpack-title-line"><strong>{pack.title}</strong><span className={`provider-badge ${pack.provider}`}>{pack.provider === 'curseforge' ? 'CurseForge' : 'Modrinth'}</span></div><small>by {pack.author}</small><p>{pack.description}</p><span>{translateText(`${compactNumber(pack.downloads)} 次下載`)} · {serverSideLabel(pack.serverSide)}{pack.provider === 'curseforge' && !pack.distributionAllowed ? ' · 第三方安裝受限' : ''}</span>{pack.projectUrl && <span className="modpack-project-link" onClick={(event) => { event.preventDefault(); event.stopPropagation(); window.open(pack.projectUrl!, '_blank', 'noopener,noreferrer'); }}>原始頁面</span>}</div></button>)}</div>
             <div className="modpack-pagination"><button type="button" className="ghost" disabled={modpackSearching || modpackPage <= 1} onClick={() => void browseModpacks(modpackPage - 1)}><ChevronLeft />上一頁</button><button type="button" className="ghost" disabled={modpackSearching || modpackPage >= Math.ceil(modpackSearch.total / modpackSearch.limit)} onClick={() => void browseModpacks(modpackPage + 1)}>下一頁<ChevronRight /></button></div>
           </>}
         </> : <div className="archive-import-panel">
           <div className="archive-import-grid">
             <section className="archive-source-card"><div className="archive-source-head"><Upload /><div><strong>上傳模組包壓縮檔</strong><small>支援 .mrpack、作者提供的 Server Pack ZIP，以及已包含 mods／核心的完整伺服器包。</small></div></div><label className={`archive-drop-zone ${archiveDragActive ? 'active' : ''}`} onDragEnter={(event) => { event.preventDefault(); setArchiveDragActive(true); }} onDragOver={(event) => { event.preventDefault(); setArchiveDragActive(true); }} onDragLeave={(event) => { event.preventDefault(); if (event.currentTarget === event.target) setArchiveDragActive(false); }} onDrop={(event) => { event.preventDefault(); setArchiveDragActive(false); selectArchiveFile(event.dataTransfer.files?.[0] ?? null); }}><Upload /><strong>{archiveFile ? archiveFile.name : '拖曳 .zip／.mrpack 到這裡'}</strong><small>{archiveFile ? `${bytes(archiveFile.size)} · 點擊可重新選擇` : '或點擊選擇本機壓縮檔'}</small><input type="file" accept=".zip,.mrpack,application/zip,application/octet-stream" onChange={(event) => selectArchiveFile(event.target.files?.[0] ?? null)} /></label><button type="button" className="primary" disabled={!archiveFile || archiveLoading || !/\.(zip|mrpack)$/i.test(archiveFile.name)} onClick={() => void analyzeArchiveUpload()}>{archiveLoading ? <><LoaderCircle className="spin" />分析中…</> : <><Upload />上傳並分析</>}</button></section>
-            <section className="archive-source-card"><div className="archive-source-head"><Link2 /><div><strong>從網址下載 Server Pack</strong><small>貼上 .zip／.mrpack 直接網址；若使用 CurseForge 頁面，下載結果可能受網站限制。</small></div></div><input value={archiveUrl} onChange={(event) => { setArchiveUrl(event.target.value); setArchiveInfo(null); setArchiveBrowserUrl(''); setError(''); }} placeholder="https://www.curseforge.com/minecraft/modpacks/.../files/1234567" /><button type="button" className="ghost" disabled={!archiveUrl.trim() || archiveLoading} onClick={() => void analyzeArchiveUrl()}>{archiveLoading ? <><LoaderCircle className="spin" />抓取中…</> : <><Download />抓取並分析</>}</button></section>
+            <section className="archive-source-card"><div className="archive-source-head"><Link2 /><div><strong>使用網址分析 Server Pack</strong><small>CurseForge 模組包頁面會透過官方 API 解析專案與版本清單；一般 .zip／.mrpack 直接網址仍會下載後分析。</small></div></div><input value={archiveUrl} onChange={(event) => { setArchiveUrl(event.target.value); setArchiveInfo(null); setArchiveCurseForgeResolved(false); setSelectedModpack(null); setModpackVersions([]); setModpackVersionId(''); setArchiveBrowserUrl(''); setError(''); }} placeholder="https://www.curseforge.com/minecraft/modpacks/example/files/1234567" /><button type="button" className="ghost" disabled={!archiveUrl.trim() || archiveLoading} onClick={() => void analyzeArchiveUrl()}>{archiveLoading ? <><LoaderCircle className="spin" />分析中…</> : <><Search />分析網址與版本</>}</button></section>
           </div>
-          {archiveBrowserUrl && <div className="curseforge-browser-fallback"><AlertTriangle /><div><strong>CurseForge 已拒絕面板直接下載</strong><span>可先用瀏覽器開啟原網址，下載作者提供的 Server Pack ZIP，再拖曳到左側上傳。這個方式不需要在 BlockPilot 設定 CurseForge API Key。</span></div><button type="button" className="ghost inline" onClick={() => window.open(archiveBrowserUrl, '_blank', 'noopener,noreferrer')}><Link2 />在瀏覽器開啟</button></div>}
+          {archiveBrowserUrl && <div className="curseforge-browser-fallback"><AlertTriangle /><div><strong>CurseForge 網址分析失敗</strong><span>請確認官方 API Key、網址與作者散布設定；也可在瀏覽器開啟原頁面，手動下載 Server Pack ZIP 後再上傳。</span></div><button type="button" className="ghost inline" onClick={() => window.open(archiveBrowserUrl, '_blank', 'noopener,noreferrer')}><Link2 />在瀏覽器開啟</button></div>}
           {archiveInfo && <section className={`archive-analysis ${archiveInfo.installable ? 'ready' : 'blocked'}`}><div className="archive-analysis-head"><div className="archive-analysis-icon"><Package /></div><div><span className="eyebrow">{archiveInfo.kind === 'mrpack' ? 'MODRINTH MRPACK' : archiveInfo.kind === 'server-pack' ? 'SERVER PACK ZIP' : archiveInfo.kind === 'curseforge-export' ? 'CURSEFORGE CLIENT EXPORT' : 'GENERIC ZIP'}</span><h4>{archiveInfo.packName}</h4><p>{archiveInfo.fileName} · {bytes(archiveInfo.sizeBytes)} · {archiveInfo.fileCount.toLocaleString()} 個檔案</p></div><span className={`archive-install-status ${archiveInfo.installable ? 'ready' : 'blocked'}`}>{archiveInfo.installable ? '可安裝' : '無法直接安裝'}</span></div><dl><div><dt>Minecraft</dt><dd>{archiveInfo.minecraftVersion ?? '未辨識'}</dd></div><div><dt>Loader</dt><dd>{archiveInfo.loader ? `${archiveInfo.loader}${archiveInfo.loaderVersion ? ` ${archiveInfo.loaderVersion}` : ''}` : '未辨識'}</dd></div><div><dt>來源</dt><dd>{archiveInfo.source === 'upload' ? '本機上傳' : '遠端網址'}</dd></div><div><dt>暫存有效</dt><dd>{new Date(archiveInfo.expiresAt).toLocaleTimeString(browserLocale())}</dd></div></dl>{archiveInfo.warnings.map((warning) => <div className="archive-warning" key={warning}><AlertTriangle />{warning}</div>)}</section>}
           <div className="info-box"><Info />CurseForge 一般匯出的設定檔只記錄模組 ID，不包含 JAR。請改用作者提供的 Server Pack ZIP 或檔案下載網址。</div>
         </div>}
       </section>
-      {modpackProvider === 'modrinth' && selectedModpack && <section className="selected-modpack"><div>{selectedModpack.iconUrl ? <img src={selectedModpack.iconUrl} alt="" /> : <Package />}<div><div className="modpack-title-line"><strong>{selectedModpack.title}</strong><span className="provider-badge modrinth">Modrinth</span></div><span>{selectedModpack.description}</span></div></div><label>模組包版本<select value={modpackVersionId} onChange={(event) => setModpackVersionId(event.target.value)} disabled={modpackVersionLoading}>{modpackVersionLoading && <option>讀取版本中…</option>}{modpackVersions.map((version) => <option value={version.versionId} key={version.versionId}>{version.versionNumber} · MC {version.gameVersions.join('、')} · {version.loaders.join('／')}</option>)}</select></label>{selectedModpackVersion && <small>{new Date(selectedModpackVersion.publishedAt).toLocaleDateString(browserLocale())} · {bytes(selectedModpackVersion.sizeBytes)} · {selectedModpackVersion.versionType.toUpperCase()}</small>}</section>}
-      <div className="form-grid two"><label>伺服器名稱<input required value={install.name} onChange={(event) => changeInstallName(event.target.value)} placeholder="例如：ATM10 模組服" /></label><label>選定核心資訊<input value={modpackProvider === 'archive' ? archiveInfo ? `Minecraft ${archiveInfo.minecraftVersion ?? '待指定'} · ${archiveInfo.loader ?? '待偵測'}` : '請先上傳或抓取壓縮檔' : selectedModpackVersion ? `Minecraft ${selectedModpackVersion.gameVersions.join('、')} · ${selectedModpackVersion.loaders.join('／')}` : '請先選擇模組包版本'} readOnly /></label></div>
-      {modpackProvider === 'archive' && archiveInfo?.installable && <div className="archive-fallback-settings"><div><strong>核心補全設定</strong><small>壓縮檔若已含可啟動核心會優先直接使用；只有偵測不到核心時才套用以下設定。</small></div><div className="form-grid three"><label>核心類型<select value={archiveFallbackCore} onChange={(event) => setArchiveFallbackCore(event.target.value as typeof archiveFallbackCore)}><option value="auto">依壓縮檔自動判斷</option><option value="vanilla">Vanilla</option><option value="fabric">Fabric</option><option value="forge">Forge</option><option value="neoforge">NeoForge</option></select></label><label>Minecraft 版本<input value={archiveMinecraftVersion} onChange={(event) => setArchiveMinecraftVersion(event.target.value)} placeholder="例如 1.20.1" /></label><label>Loader 版本<input value={archiveLoaderVersion} onChange={(event) => setArchiveLoaderVersion(event.target.value)} placeholder={archiveFallbackCore === 'forge' ? '例如 47.2.0' : archiveFallbackCore === 'neoforge' ? '例如 20.4.237' : archiveFallbackCore === 'fabric' ? '例如 0.15.11' : '通常可留空'} disabled={archiveFallbackCore === 'vanilla'} /></label></div></div>}
+      {(isBrowseModpackProvider || (modpackProvider === 'archive' && archiveCurseForgeResolved)) && selectedModpack && <section className="selected-modpack"><div>{selectedModpack.iconUrl ? <img src={selectedModpack.iconUrl} alt="" /> : <Package />}<div><div className="modpack-title-line"><strong>{selectedModpack.title}</strong><span className={`provider-badge ${selectedModpack.provider}`}>{selectedModpack.provider === 'curseforge' ? 'CurseForge' : 'Modrinth'}</span></div><span>{selectedModpack.description}</span>{modpackProvider === 'archive' && archiveCurseForgeResolved && <small>由 CurseForge 網址解析 · 已取得 {modpackVersions.length} 個版本</small>}{selectedModpack.projectUrl && <button type="button" className="text-button" onClick={() => window.open(selectedModpack.projectUrl!, '_blank', 'noopener,noreferrer')}>原始頁面</button>}</div></div><label>模組包版本<select value={modpackVersionId} onChange={(event) => setModpackVersionId(event.target.value)} disabled={modpackVersionLoading}>{modpackVersionLoading && <option>讀取版本中…</option>}{modpackVersions.map((version) => <option value={version.versionId} key={version.versionId}>{version.versionNumber} · MC {version.gameVersions.join('、') || '未標示'} · {version.loaders.join('／') || '未標示'}{version.provider === 'curseforge' ? version.serverPackAvailable ? ' · Server Pack' : ' · 無 Server Pack' : ''}</option>)}</select></label>{selectedModpackVersion && <small>{new Date(selectedModpackVersion.publishedAt).toLocaleDateString(browserLocale())} · {bytes(selectedModpackVersion.sizeBytes)} · {selectedModpackVersion.versionType.toUpperCase()}{selectedModpack.provider === 'curseforge' ? selectedModpack.distributionAllowed === false ? ' · 作者未允許第三方直接安裝' : selectedModpackVersion.serverPackAvailable ? ' · 可直接安裝 Server Pack' : ' · 此版本沒有 Server Pack' : ''}</small>}{selectedModpack.provider === 'curseforge' && selectedModpackVersion?.serverPackAvailable && <div className="info-box"><Info />CurseForge Server Pack 若包含 startserver.bat／start-server.bat 等作者啟動腳本，BlockPilot 會直接使用該腳本；第一次啟動時由模組包自己的流程安裝 Forge／NeoForge／其他必要核心，不會另外補核心。</div>}</section>}
+      <div className="form-grid two"><label>伺服器名稱<input required value={install.name} onChange={(event) => changeInstallName(event.target.value)} placeholder="例如：ATM10 模組服" /></label><label>選定核心資訊<input value={modpackProvider === 'archive' ? archiveCurseForgeResolved && selectedModpackVersion ? `Minecraft ${selectedModpackVersion.gameVersions.join('、') || '未標示'} · ${selectedModpackVersion.loaders.join('／') || '未標示'}` : archiveInfo ? `Minecraft ${archiveInfo.minecraftVersion ?? '待指定'} · ${archiveInfo.loader ?? '待偵測'}` : '請先上傳、分析網址或抓取壓縮檔' : selectedModpackVersion ? `Minecraft ${selectedModpackVersion.gameVersions.join('、')} · ${selectedModpackVersion.loaders.join('／')}` : '請先選擇模組包版本'} readOnly /></label></div>
+      {(modpackProvider === 'archive' && archiveInfo?.installable) && <div className="archive-fallback-settings"><div><strong>核心補全設定</strong><small>壓縮檔若已含可啟動核心會優先直接使用；只有偵測不到核心時才套用以下設定。</small></div><div className="form-grid three"><label>核心類型<select value={archiveFallbackCore} onChange={(event) => { const core = event.target.value as typeof archiveFallbackCore; setArchiveFallbackCore(core); if (core === 'auto') setArchiveLoaderVersion(''); }}><option value="auto">依壓縮檔自動判斷</option><option value="vanilla">Vanilla</option><option value="fabric">Fabric</option><option value="forge">Forge</option><option value="neoforge">NeoForge</option></select></label><label>Minecraft 版本<input value={archiveMinecraftVersion} onChange={(event) => setArchiveMinecraftVersion(event.target.value)} placeholder="例如 1.20.1" /></label><label>{archiveFallbackCore === 'vanilla' ? '核心版本' : 'Loader／核心版本'}<input value={archiveFallbackCore === 'vanilla' ? archiveMinecraftVersion : archiveLoaderVersion} onChange={(event) => setArchiveLoaderVersion(event.target.value)} placeholder={archiveFallbackCore === 'forge' ? '例如 47.2.0' : archiveFallbackCore === 'neoforge' ? '例如 20.4.237' : archiveFallbackCore === 'fabric' ? '例如 0.15.11' : '與 Minecraft 版本相同'} disabled={archiveFallbackCore === 'vanilla'} /><small>通常可留空</small></label></div></div>}
       <label className="directory-field"><span className="field-label-row"><span>安裝資料夾</span><button type="button" className="text-button" onClick={resetInstallDirectory}><RotateCcw />使用 Server 預設路徑</button></span><input required value={install.directory} onChange={(event) => { setDirectoryEdited(true); setInstall({ ...install, directory: event.target.value }); }} /><small>模組包核心、mods、config 與伺服器設定都會安裝在此獨立資料夾。</small></label>
       <DirectoryStatusHint status={directoryStatus} checking={directoryChecking} />
       <div className="form-grid four"><label>最小 RAM（MB）<input type="number" min="1024" step="256" value={install.minMemoryMb} onChange={(event) => setInstall({ ...install, minMemoryMb: Number(event.target.value) })} /></label><label>最大 RAM（MB）<input type="number" min="2048" step="256" value={install.maxMemoryMb} onChange={(event) => setInstall({ ...install, maxMemoryMb: Number(event.target.value) })} /></label><label>連接埠<input type="number" min="1" max="65535" value={install.serverPort} onChange={(event) => setInstall({ ...install, serverPort: Number(event.target.value) })} /></label><label>最大玩家<input type="number" min="1" value={install.maxPlayers} onChange={(event) => setInstall({ ...install, maxPlayers: Number(event.target.value) })} /></label></div>
       <label>伺服器描述 MOTD<input value={install.motd} onChange={(event) => setInstall({ ...install, motd: event.target.value })} /></label>
       <div className="form-grid three"><label>遊戲模式<select value={install.gameMode} onChange={(event) => setInstall({ ...install, gameMode: event.target.value })}><option value="survival">生存</option><option value="creative">創造</option><option value="adventure">冒險</option><option value="spectator">旁觀</option></select></label><label>難度<select value={install.difficulty} onChange={(event) => setInstall({ ...install, difficulty: event.target.value })}><option value="peaceful">和平</option><option value="easy">簡單</option><option value="normal">普通</option><option value="hard">困難</option></select></label><label>視距<input type="number" min="2" max="32" value={install.viewDistance} onChange={(event) => setInstall({ ...install, viewDistance: Number(event.target.value) })} /></label></div>
-      <div className="checkbox-row"><label className="checkbox"><input type="checkbox" checked={install.onlineMode} onChange={(event) => setInstall({ ...install, onlineMode: event.target.checked })} />正版驗證</label><label className="checkbox"><input type="checkbox" checked={install.pvp} onChange={(event) => setInstall({ ...install, pvp: event.target.checked })} />允許 PVP</label>{(modpackProvider === 'modrinth' || archiveInfo?.kind === 'mrpack') && <label className="checkbox"><input type="checkbox" checked={includeOptionalFiles} onChange={(event) => setIncludeOptionalFiles(event.target.checked)} />安裝伺服器端可選檔案</label>}<label className="checkbox"><input type="checkbox" checked={install.autoStart} onChange={(event) => setInstall({ ...install, autoStart: event.target.checked })} />面板啟動時自動啟動</label></div>
-      <label className="eula-consent"><input type="checkbox" checked={install.acceptEula} onChange={(event) => setInstall({ ...install, acceptEula: event.target.checked })} /><span><strong>我已閱讀並同意 Minecraft EULA</strong><small>{modpackProvider === 'modrinth' || archiveInfo?.kind === 'mrpack' ? 'MRPACK 中的遠端檔案會依 SHA-512／SHA-1 驗證。' : 'Server Pack 會先經過路徑、符號連結、加密 ZIP 與解壓容量安全檢查。'}</small></span></label>
-      <div className="info-box"><Info />{modpackProvider === 'modrinth' ? '支援 Fabric、Forge、NeoForge 與 Vanilla 類型的 MRPACK；目前不支援 Quilt。' : '直接上傳 Server Pack ZIP 最穩定；CurseForge 網頁有時會阻擋自動下載。'}</div>
+      <div className="checkbox-row"><label className="checkbox"><input type="checkbox" checked={install.onlineMode} onChange={(event) => setInstall({ ...install, onlineMode: event.target.checked })} />正版驗證</label><label className="checkbox"><input type="checkbox" checked={install.pvp} onChange={(event) => setInstall({ ...install, pvp: event.target.checked })} />允許 PVP</label>{(modpackProvider === 'modrinth' || (modpackProvider === 'archive' && archiveInfo?.kind === 'mrpack')) && <label className="checkbox"><input type="checkbox" checked={includeOptionalFiles} onChange={(event) => setIncludeOptionalFiles(event.target.checked)} />安裝伺服器端可選檔案</label>}<label className="checkbox"><input type="checkbox" checked={install.autoStart} onChange={(event) => setInstall({ ...install, autoStart: event.target.checked })} />面板啟動時自動啟動</label></div>
+      <label className="eula-consent"><input type="checkbox" checked={install.acceptEula} onChange={(event) => setInstall({ ...install, acceptEula: event.target.checked })} /><span><strong>我已閱讀並同意 Minecraft EULA</strong><small>{modpackProvider === 'modrinth' || archiveInfo?.kind === 'mrpack' ? 'MRPACK 中的遠端檔案會依 SHA-512／SHA-1 驗證。' : modpackProvider === 'curseforge' || (modpackProvider === 'archive' && archiveCurseForgeResolved) ? 'CurseForge 只會安裝作者允許第三方下載且提供 Server Pack 的版本，下載後仍會經過壓縮檔安全檢查。' : 'Server Pack 會先經過路徑、符號連結、加密 ZIP 與解壓容量安全檢查。'}</small></span></label>
+      <div className="info-box"><Info />{modpackProvider === 'modrinth' ? '支援 Fabric、Forge、NeoForge 與 Vanilla 類型的 MRPACK；目前不支援 Quilt。' : modpackProvider === 'curseforge' ? 'CurseForge 使用官方 API 即時搜尋，不建立全站本地資料庫；模組包安裝需要作者允許第三方散布並提供 Server Pack。' : archiveCurseForgeResolved ? `已透過 CurseForge 官方 API 解析 ${modpackVersions.length} 個版本；請選擇標示「Server Pack」的版本安裝。` : '直接上傳 Server Pack ZIP 最穩定；CurseForge 模組包頁面會先透過官方 API 解析可用版本。'}</div>
     </> : <>
       <label>伺服器名稱<input required value={existing.name} onChange={(event) => setExisting({ ...existing, name: event.target.value })} placeholder="例如：原有生存服" /></label>
       <label className="directory-field"><span className="field-label-row"><span>伺服器資料夾</span><button type="button" className="text-button" onClick={resetExistingDirectory}><RotateCcw />回到 Server 預設目錄</button></span><input required value={existing.directory} onChange={(event) => { setExisting({ ...existing, directory: event.target.value }); setLaunchDetection(null); }} /><small>請選擇實際包含核心 JAR、libraries 或啟動腳本的既有伺服器子資料夾。</small></label>
@@ -1322,7 +1449,7 @@ function CreateModal({ close, done }: { close: () => void; done: () => void }) {
       {error && <div className="error">{error}</div>}
       </div>
     </div>
-    <div className="actions"><button type="button" className="ghost" onClick={close} disabled={submitting}>取消</button><button className={`primary ${submitting && mode !== 'existing' ? 'installing-button' : ''}`} type="submit" disabled={submitting || directoryChecking || Boolean(directoryStatus && !directoryStatus.canUse) || (mode === 'install' && (!catalog || !javaReady || (catalog.requiresEula && !install.acceptEula))) || (mode === 'modpack' && (!install.acceptEula || (modpackProvider === 'archive' ? !archiveInfo?.installable : !selectedModpack || !modpackVersionId)))}>{submitting ? mode === 'existing' ? <><LoaderCircle className="spin" />加入中…</> : <><InstallProgressRing value={installProgress} /><span className="installing-copy"><strong>安裝中…</strong><small>{installProgress < 22 ? '準備安裝' : installProgress < 54 ? '下載必要檔案' : installProgress < 85 ? '解壓縮與安裝' : installProgress < 100 ? '完成設定' : '安裝完成'}</small></span></> : mode === 'install' ? <><Download />下載並建立</> : mode === 'modpack' ? <><Package />安裝模組伺服器包</> : '加入面板'}</button></div>
+    <div className="actions"><button type="button" className="ghost" onClick={close} disabled={submitting}>取消</button><button className={`primary ${submitting && mode !== 'existing' ? 'installing-button' : ''}`} type="submit" disabled={submitting || directoryChecking || Boolean(directoryStatus && !directoryStatus.canUse) || (mode === 'install' && (!catalog || !javaReady || (catalog.requiresEula && !install.acceptEula))) || (mode === 'modpack' && (!install.acceptEula || (modpackProvider === 'archive' ? archiveCurseForgeResolved ? !selectedModpack || !modpackVersionId || selectedModpack.distributionAllowed === false || selectedModpackVersion?.serverPackAvailable !== true : !archiveInfo?.installable : !selectedModpack || !modpackVersionId || selectedCurseForgeInstallBlocked)))}>{submitting ? mode === 'existing' ? <><LoaderCircle className="spin" />加入中…</> : <><InstallProgressRing value={installProgress} /><span className="installing-copy"><strong>安裝中…</strong><small>{installProgress < 22 ? '準備安裝' : installProgress < 54 ? '下載必要檔案' : installProgress < 85 ? '解壓縮與安裝' : installProgress < 100 ? '完成設定' : '安裝完成'}</small></span></> : mode === 'install' ? <><Download />下載並建立</> : mode === 'modpack' ? <><Package />安裝模組伺服器包</> : '加入面板'}</button></div>
   </form></div>;
 }
 
@@ -1375,7 +1502,7 @@ function InstancePage({ id, notify }: { id: number; notify: Notify }) {
       <button className="ghost" disabled={!item.status.running} onClick={() => void action('restart')}><RefreshCw />重啟</button>
     </div></header>
     <section className="stats compact"><Stat icon={<Activity />} label="Minecraft Java PID" value={item.status.javaPid ? `PID ${item.status.javaPid}` : item.status.running ? '追蹤中' : '已停止'} note={item.status.javaPid ? `${executableName(item.status.javaExecutable)} · ${trackingLabel(item.status.trackingSource)}` : item.status.running ? '只接受 java.exe／javaw.exe，不使用 cmd.exe' : '—'} /><Stat icon={<Gauge />} label="Java CPU" value={`${item.status.cpu.toFixed(1)}%`} note={item.status.metricSource === 'warming-up' ? '第一次取樣中，約 3 秒後顯示' : item.status.javaPid ? 'Windows 原生 CPU 時間差值，僅此 PID' : item.status.running ? '尚未綁定 Java PID' : '未運行'} /><Stat icon={<HardDrive />} label="Java 記憶體 RSS" value={bytes(item.status.memory)} note={`開啟時間 ${item.status.running ? duration(item.status.uptime) : '未運行'} · JVM 上限 ${item.memoryMb ? `${item.memoryMb} MB` : '未設定'}`} /></section>
-    <ResourceHistory points={item.metrics ?? []} memoryLimitBytes={(item.memoryMb ?? 0) * 1024 ** 2} title={`${item.name} 資源趨勢`} description="只顯示目前 Minecraft Java PID 的 CPU 與 RSS 記憶體歷史。" />
+    <ResourceHistory points={item.metrics ?? []} memoryLimitBytes={(item.memoryMb ?? 0) * 1024 ** 2} title={`${item.name} 資源趨勢`} description="背景每 3 秒抓取目前 Minecraft Java PID 的 CPU 與 RSS 記憶體；離開此頁面仍會持續記錄。" historyRanges={[5, 15, 30, 60]} />
     <div className="tabs">
       <button className={tab === 'console' ? 'active' : ''} onClick={() => setTab('console')}><Terminal />主控台</button>
       <button className={tab === 'game' ? 'active' : ''} onClick={() => setTab('game')}><SlidersHorizontal />遊戲設定</button>
@@ -1403,6 +1530,10 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
   const [searchResult, setSearchResult] = useState<AddonSearchResponse | null>(null);
   const [query, setQuery] = useState('');
   const [projectType, setProjectType] = useState<'all' | 'plugin' | 'mod'>('all');
+  const [addonProvider, setAddonProvider] = useState<AddonProvider>('modrinth');
+  const [curseForgeConfigured, setCurseForgeConfigured] = useState(false);
+  const [curseForgeMessage, setCurseForgeMessage] = useState('');
+  const [curseForgeDirectInstall, setCurseForgeDirectInstall] = useState(true);
   const [sortIndex, setSortIndex] = useState<'relevance' | 'downloads' | 'follows' | 'newest' | 'updated'>('downloads');
   const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1411,24 +1542,35 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
   const [bedrockPort, setBedrockPort] = useState(19132);
   const [installFloodgate, setInstallFloodgate] = useState(true);
   const [crossplayResult, setCrossplayResult] = useState<CrossplayInstallResponse | null>(null);
-  const [versionProject, setVersionProject] = useState<{ projectId: string; title: string } | null>(null);
+  const [versionProject, setVersionProject] = useState<{ projectId: string; title: string; provider: AddonProvider } | null>(null);
   const [versionData, setVersionData] = useState<AddonVersionsResponse | null>(null);
   const [selectedVersionId, setSelectedVersionId] = useState('');
   const [versionLoading, setVersionLoading] = useState(false);
+  const [analysisProject, setAnalysisProject] = useState<{ projectId: string; title: string } | null>(null);
+  const [analysisData, setAnalysisData] = useState<AddonAnalysisResponse | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [installedFilter, setInstalledFilter] = useState('');
 
   const loadInstalled = async () => {
     try { setInstalled(await api<InstalledAddonResponse>(`/api/instances/${item.id}/addons`)); }
     catch (reason: any) { notify(reason.message, 'error'); }
   };
   useEffect(() => { loadInstalled(); }, [item.id, item.coreType, item.minecraftVersion]);
+  useEffect(() => {
+    api<{ configured: boolean; message: string; mode?: 'official'; directInstall?: boolean }>('/api/curseforge/status')
+      .then((status) => { setCurseForgeConfigured(status.configured); setCurseForgeMessage(status.message); setCurseForgeDirectInstall(status.directInstall !== false); })
+      .catch(() => { setCurseForgeConfigured(false); setCurseForgeMessage('CurseForge API 尚未設定'); setCurseForgeDirectInstall(false); });
+  }, []);
 
   const runSearch = async (targetPage = 1) => {
     try {
       setSearching(true);
+      const effectivePageSize = pageSize;
       const params = new URLSearchParams({
+        provider: addonProvider,
         q: query,
-        offset: String(Math.max(0, targetPage - 1) * pageSize),
-        limit: String(pageSize),
+        offset: String(Math.max(0, targetPage - 1) * effectivePageSize),
+        limit: String(effectivePageSize),
         type: projectType,
         index: sortIndex,
       });
@@ -1442,15 +1584,15 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
     void runSearch(1);
   };
 
-  const installVersion = async (projectId: string, title: string, versionId?: string | null) => {
+  const installVersion = async (provider: AddonProvider, projectId: string, title: string, versionId?: string | null) => {
     try {
-      setBusy(projectId);
+      setBusy(`${provider}:${projectId}`);
       const result = await api<{ installed: Array<{ title: string; versionNumber: string }>; warnings: string[]; restartRequired: boolean }>(`/api/instances/${item.id}/addons/install`, {
-        method: 'POST', body: JSON.stringify({ projectId, versionId: versionId ?? null }),
+        method: 'POST', body: JSON.stringify({ provider, projectId, versionId: versionId ?? null }),
       });
       await loadInstalled();
-      setSearchResult((current) => current ? { ...current, results: current.results.map((entry) => entry.projectId === projectId ? { ...entry, installed: true } : entry) } : current);
-      setUpdates((current) => current.filter((entry) => entry.projectId !== projectId));
+      setSearchResult((current) => current ? { ...current, results: current.results.map((entry) => entry.provider === provider && entry.projectId === projectId ? { ...entry, installed: true } : entry) } : current);
+      setUpdates((current) => current.filter((entry) => !(entry.source === provider && entry.projectId === projectId)));
       setVersionProject(null);
       setVersionData(null);
       const primary = result.installed.find((entry) => entry.title === title) ?? result.installed[0];
@@ -1459,13 +1601,13 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
     finally { setBusy(null); }
   };
 
-  const openVersions = async (projectId: string, title: string) => {
-    setVersionProject({ projectId, title });
+  const openVersions = async (provider: AddonProvider, projectId: string, title: string) => {
+    setVersionProject({ projectId, title, provider });
     setVersionData(null);
     setSelectedVersionId('');
     try {
       setVersionLoading(true);
-      const result = await api<AddonVersionsResponse>(`/api/instances/${item.id}/addons/project/${encodeURIComponent(projectId)}/versions`);
+      const result = await api<AddonVersionsResponse>(`/api/instances/${item.id}/addons/project/${encodeURIComponent(projectId)}/versions?source=${encodeURIComponent(provider)}`);
       setVersionData(result);
       setSelectedVersionId(result.currentVersionId ?? result.recommendedVersionId ?? result.versions[0]?.versionId ?? '');
     } catch (reason: any) {
@@ -1474,10 +1616,23 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
     } finally { setVersionLoading(false); }
   };
 
-  const toggle = async (projectId: string, enabled: boolean) => {
+  const openAnalysis = async (projectId: string, title: string) => {
+    setAnalysisProject({ projectId, title });
+    setAnalysisData(null);
     try {
-      setBusy(projectId);
-      const result = await api<{ restartRequired: boolean }>(`/api/instances/${item.id}/addons/${encodeURIComponent(projectId)}/enabled`, {
+      setAnalysisLoading(true);
+      const result = await api<AddonAnalysisResponse>(`/api/instances/${item.id}/addons/project/${encodeURIComponent(projectId)}/analysis?source=curseforge`);
+      setAnalysisData(result);
+    } catch (reason: any) {
+      setAnalysisProject(null);
+      notify(reason.message, 'error');
+    } finally { setAnalysisLoading(false); }
+  };
+
+  const toggle = async (source: AddonProvider, projectId: string, enabled: boolean) => {
+    try {
+      setBusy(`${source}:${projectId}`);
+      const result = await api<{ restartRequired: boolean }>(`/api/instances/${item.id}/addons/${encodeURIComponent(projectId)}/enabled?source=${encodeURIComponent(source)}`, {
         method: 'PUT', body: JSON.stringify({ enabled }),
       });
       await loadInstalled();
@@ -1486,14 +1641,14 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
     finally { setBusy(null); }
   };
 
-  const remove = async (projectId: string, title: string) => {
+  const remove = async (source: AddonProvider, projectId: string, title: string) => {
     if (!window.confirm(`確定移除「${title}」的 JAR？\n\n插件／模組產生的設定及資料資料夾會保留。`)) return;
     try {
-      setBusy(projectId);
-      const result = await api<{ restartRequired: boolean }>(`/api/instances/${item.id}/addons/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+      setBusy(`${source}:${projectId}`);
+      const result = await api<{ restartRequired: boolean }>(`/api/instances/${item.id}/addons/${encodeURIComponent(projectId)}?source=${encodeURIComponent(source)}`, { method: 'DELETE' });
       await loadInstalled();
-      setUpdates((current) => current.filter((entry) => entry.projectId !== projectId));
-      setSearchResult((current) => current ? { ...current, results: current.results.map((entry) => entry.projectId === projectId ? { ...entry, installed: false } : entry) } : current);
+      setUpdates((current) => current.filter((entry) => !(entry.source === source && entry.projectId === projectId)));
+      setSearchResult((current) => current ? { ...current, results: current.results.map((entry) => entry.provider === source && entry.projectId === projectId ? { ...entry, installed: false } : entry) } : current);
       notify(`已移除 ${title}${result.restartRequired ? '，重新啟動伺服器後才會卸載' : ''}`);
     } catch (reason: any) { notify(reason.message, 'error'); }
     finally { setBusy(null); }
@@ -1539,10 +1694,10 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
 
   const update = async (entry: AddonUpdate) => {
     try {
-      setBusy(entry.projectId);
-      const result = await api<{ restartRequired: boolean }>(`/api/instances/${item.id}/addons/${encodeURIComponent(entry.projectId)}/update`, { method: 'POST' });
+      setBusy(`${entry.source}:${entry.projectId}`);
+      const result = await api<{ restartRequired: boolean }>(`/api/instances/${item.id}/addons/${encodeURIComponent(entry.projectId)}/update?source=${encodeURIComponent(entry.source)}`, { method: 'POST' });
       await loadInstalled();
-      setUpdates((current) => current.filter((updateItem) => updateItem.projectId !== entry.projectId));
+      setUpdates((current) => current.filter((updateItem) => !(updateItem.source === entry.source && updateItem.projectId === entry.projectId)));
       notify(`${entry.title} 已更新至 ${entry.latestVersion}${result.restartRequired ? '，重新啟動後生效' : ''}`);
     } catch (reason: any) { notify(reason.message, 'error'); }
     finally { setBusy(null); }
@@ -1563,7 +1718,7 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
 
   if (!installed) return <div className="loading-inline"><LoaderCircle className="spin" />讀取插件／模組資訊…</div>;
   if (!installed.supported) return <div className="settings-card"><div className="warning-box"><AlertTriangle />{installed.message}</div><p>目前支援 Paper、Purpur、Folia、Velocity、Fabric、Forge 與 NeoForge。Vanilla 沒有插件／模組載入器。</p></div>;
-  const updateMap = new Map(updates.map((entry) => [entry.projectId, entry]));
+  const updateMap = new Map(updates.map((entry) => [`${entry.source}:${entry.projectId}`, entry]));
   const crossplaySupported = ['paper', 'purpur', 'folia', 'velocity', 'fabric', 'neoforge'].includes(item.coreType ?? '');
   const currentPage = searchResult ? Math.floor(searchResult.offset / searchResult.limit) + 1 : 1;
   const totalPages = searchResult ? Math.max(1, Math.ceil(searchResult.total / searchResult.limit)) : 1;
@@ -1572,12 +1727,24 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
   const pages = Array.from({ length: pageCount }, (_, index) => pageStart + index);
   const selectedVersionIndex = versionData?.versions.findIndex((version) => version.versionId === selectedVersionId) ?? -1;
   const selectedVersion = selectedVersionIndex >= 0 ? versionData?.versions[selectedVersionIndex] ?? null : null;
+  const installedTotal = installed.entries.length + installed.unmanaged.length;
+  const showInstalledFilter = installedTotal >= 50;
+  const installedFilterValue = installedFilter.trim().toLocaleLowerCase();
+  const matchesInstalledFilter = (...values: Array<string | null | undefined>) =>
+    !installedFilterValue || values.some((value) => String(value ?? '').toLocaleLowerCase().includes(installedFilterValue));
+  const visibleInstalledEntries = installed.entries.filter((entry) => matchesInstalledFilter(
+    entry.title, entry.slug, entry.filename, entry.relativePath, entry.versionNumber, entry.source,
+  ));
+  const visibleUnmanagedEntries = installed.unmanaged.filter((entry) => matchesInstalledFilter(
+    entry.filename, entry.relativePath,
+  ));
+  const visibleInstalledTotal = visibleInstalledEntries.length + visibleUnmanagedEntries.length;
   const relationLabel = (relation: string) => relation === 'current' ? '目前安裝' : relation === 'newer' ? '較新版本' : relation === 'older' ? '較舊版本' : '可安裝';
   const channelLabel = (channel: string) => channel === 'release' ? '正式版' : channel === 'beta' ? '測試版' : 'Alpha';
 
   return <div className="addons-layout">
     <section className="addons-hero">
-      <div><span className="eyebrow">MODRINTH CONTENT</span><h2>插件及模組中心</h2><p>搜尋同時涵蓋插件與模組，並依 {coreLabel(item.coreType)}{item.minecraftVersion ? `／Minecraft ${item.minecraftVersion}` : ''} 驗證 Loader 相容性；安裝檔存入 <code>{installed.targetDirectory}</code>。</p></div>
+      <div><span className="eyebrow">MODRINTH + CURSEFORGE</span><h2>插件及模組中心</h2><p>搜尋同時涵蓋插件與模組，並依 {coreLabel(item.coreType)}{item.minecraftVersion ? `／Minecraft ${item.minecraftVersion}` : ''} 驗證 Loader 相容性；安裝檔存入 <code>{installed.targetDirectory}</code>。</p></div>
       <div className="addons-hero-actions"><button className="ghost" disabled={busy === 'updates'} onClick={checkUpdates}><RefreshCw />檢查更新</button>{crossplaySupported && <button className="primary inline" onClick={() => setCrossplayOpen((value) => !value)}><Wifi />基岩版跨平台</button>}</div>
     </section>
 
@@ -1587,44 +1754,64 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
       {crossplayResult && <div className="crossplay-result"><strong>接下來請完成：</strong>{crossplayResult.status.nextSteps.map((step) => <span key={step}><Check />{step}</span>)}</div>}
     </section>}
 
-    <section className="installed-addons"><div className="section-head compact-head"><div><h2>已安裝</h2><p>{installed.entries.length} 個由 BlockPilot 管理，另有 {installed.unmanaged.length} 個手動放入的 JAR。</p></div></div>
+    <section className="installed-addons"><div className="section-head compact-head installed-addons-head"><div><h2>已安裝</h2><p>{installed.entries.length} 個由 BlockPilot 管理，另有 {installed.unmanaged.length} 個手動放入的 JAR。</p></div>{showInstalledFilter && <div className="installed-addon-filter"><Search /><input value={installedFilter} onChange={(event) => setInstalledFilter(event.target.value)} placeholder="搜尋已安裝模組／插件或 JAR" />{installedFilter && <button type="button" className="icon-button" title="清除搜尋" onClick={() => setInstalledFilter('')}><X /></button>}<span>{visibleInstalledTotal} / {installedTotal}</span></div>}</div>
       <div className="installed-addon-list">
-        {installed.entries.map((entry) => { const available = updateMap.get(entry.projectId); return <article className={`installed-addon ${entry.enabled ? '' : 'disabled'} ${entry.missing ? 'missing' : ''}`} key={entry.projectId}>
-          <div className="addon-avatar"><Package /></div><div className="addon-main"><div><h3>{entry.title}{entry.dependency && <small>相依</small>}</h3><p>{entry.filename}</p></div><div className="addon-meta"><span>{entry.source === 'modrinth' ? 'Modrinth' : 'GeyserMC'}</span><span>{entry.versionNumber}</span><span>{bytes(entry.sizeBytes)}</span>{entry.missing && <span className="warning-text">檔案遺失</span>}</div></div>
-          <div className="addon-actions">{available && <button className="success" disabled={busy === entry.projectId} onClick={() => update(available)}><ArrowUpCircle />更新 {available.latestVersion}</button>}{entry.source === 'modrinth' && <button className="ghost" disabled={busy === entry.projectId} onClick={() => openVersions(entry.projectId, entry.title)}><RefreshCw />版本</button>}<button className="ghost" disabled={busy === entry.projectId || entry.missing} onClick={() => toggle(entry.projectId, !entry.enabled)}>{entry.enabled ? <><PowerOff />停用</> : <><Power />啟用</>}</button><button className="danger" disabled={busy === entry.projectId} onClick={() => remove(entry.projectId, entry.title)}><Trash2 />移除</button></div>
+        {visibleInstalledEntries.map((entry) => { const available = updateMap.get(`${entry.source}:${entry.projectId}`); const source = entry.source === 'curseforge' ? 'curseforge' : 'modrinth'; const busyKey = `${entry.source}:${entry.projectId}`; return <article className={`installed-addon ${entry.enabled ? '' : 'disabled'} ${entry.missing ? 'missing' : ''}`} key={`${entry.source}:${entry.projectId}`}>
+          <div className="addon-avatar"><Package /></div><div className="addon-main"><div><h3>{entry.title}{entry.dependency && <small>相依</small>}</h3><p>{entry.filename}</p></div><div className="addon-meta"><span>{entry.source === 'modrinth' ? 'Modrinth' : entry.source === 'curseforge' ? 'CurseForge' : 'GeyserMC'}</span><span>{entry.versionNumber}</span><span>{bytes(entry.sizeBytes)}</span>{entry.missing && <span className="warning-text">檔案遺失</span>}</div></div>
+          <div className="addon-actions">{available && <button className="success" disabled={busy === busyKey} onClick={() => update(available)}><ArrowUpCircle />更新 {available.latestVersion}</button>}{(entry.source === 'modrinth' || entry.source === 'curseforge') && <button className="ghost" disabled={busy === busyKey} onClick={() => openVersions(source, entry.projectId, entry.title)}><RefreshCw />版本</button>}<button className="ghost" disabled={busy === busyKey || entry.missing || entry.source === 'geysermc'} onClick={() => toggle(source, entry.projectId, !entry.enabled)}>{entry.enabled ? <><PowerOff />停用</> : <><Power />啟用</>}</button><button className="danger" disabled={busy === busyKey || entry.source === 'geysermc'} onClick={() => remove(source, entry.projectId, entry.title)}><Trash2 />移除</button></div>
         </article>; })}
-        {!installed.entries.length && <div className="empty small-empty"><Puzzle /><h3>尚未安裝任何項目</h3><p>從下方搜尋插件及模組。</p></div>}
+        {installedTotal === 0 && <div className="empty small-empty"><Puzzle /><h3>尚未安裝任何項目</h3><p>從下方搜尋插件及模組。</p></div>}
+        {showInstalledFilter && installedFilterValue && visibleInstalledTotal === 0 && <div className="empty small-empty"><Search /><h3>沒有符合搜尋的已安裝項目</h3><p>可搜尋模組名稱、JAR 檔名、版本或來源。</p></div>}
       </div>
-      {installed.unmanaged.length > 0 && <details className="unmanaged-addons" open><summary>手動放入、尚未由 BlockPilot 管理的 JAR（{installed.unmanaged.length}）</summary><div className="unmanaged-addon-list">{installed.unmanaged.map((entry) => { const key = `manual:${entry.relativePath}`; return <article className={`unmanaged-addon-row ${entry.enabled ? '' : 'disabled'}`} key={entry.relativePath}><div className="unmanaged-addon-info"><code>{entry.relativePath}</code><span>{bytes(entry.sizeBytes)} · {entry.enabled ? '目前啟用' : '目前停用'}</span></div><div className="addon-actions"><button className="ghost" disabled={busy === key} onClick={() => toggleManualAddon(entry.relativePath, !entry.enabled)}>{entry.enabled ? <><PowerOff />停用</> : <><Power />啟用</>}</button><button className="danger" disabled={busy === key} onClick={() => removeManualAddon(entry.relativePath, entry.filename)}><Trash2 />刪除</button></div></article>; })}</div></details>}
+      {installed.unmanaged.length > 0 && <details className="unmanaged-addons" open><summary>手動放入、尚未由 BlockPilot 管理的 JAR（{installedFilterValue ? `${visibleUnmanagedEntries.length} / ` : ''}{installed.unmanaged.length}）</summary><div className="unmanaged-addon-list">{visibleUnmanagedEntries.map((entry) => { const key = `manual:${entry.relativePath}`; return <article className={`unmanaged-addon-row ${entry.enabled ? '' : 'disabled'}`} key={entry.relativePath}><div className="unmanaged-addon-info"><code>{entry.relativePath}</code><span>{bytes(entry.sizeBytes)} · {entry.enabled ? '目前啟用' : '目前停用'}</span></div><div className="addon-actions"><button className="ghost" disabled={busy === key} onClick={() => toggleManualAddon(entry.relativePath, !entry.enabled)}>{entry.enabled ? <><PowerOff />停用</> : <><Power />啟用</>}</button><button className="danger" disabled={busy === key} onClick={() => removeManualAddon(entry.relativePath, entry.filename)}><Trash2 />刪除</button></div></article>; })}{installedFilterValue && visibleUnmanagedEntries.length === 0 && <div className="unmanaged-filter-empty">沒有符合搜尋的手動 JAR。</div>}</div></details>}
     </section>
 
     <section className="addon-market">
       <form className="addon-browser" onSubmit={search}>
         <div className="addon-search"><Search /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜尋模組及插件，例如 LuckPerms、ViaVersion、Fabric API" /><button className="primary" disabled={searching}>{searching ? '搜尋中…' : '搜尋'}</button></div>
         <div className="addon-browser-filters">
-          <label>瀏覽類型<select value={projectType} onChange={(event) => setProjectType(event.target.value as typeof projectType)}><option value="all">插件及模組</option><option value="plugin">只看插件</option><option value="mod">只看模組</option></select></label>
+          <label>來源<select value={addonProvider} onChange={(event) => { const provider = event.target.value as AddonProvider; setAddonProvider(provider); setSearchResult(null); if (provider === 'curseforge') setProjectType('mod'); }}><option value="modrinth">Modrinth</option><option value="curseforge" disabled={!curseForgeConfigured}>CurseForge{curseForgeConfigured ? '' : '（尚未設定 API Key）'}</option></select></label>
+          <label>瀏覽類型<select value={projectType} onChange={(event) => setProjectType(event.target.value as typeof projectType)}><option value="all">插件及模組</option><option value="plugin" disabled={addonProvider === 'curseforge'}>只看插件</option><option value="mod">只看模組</option></select></label>
           <label>排序<select value={sortIndex} onChange={(event) => setSortIndex(event.target.value as typeof sortIndex)}><option value="downloads">熱門下載</option><option value="updated">最近更新</option><option value="newest">最新發布</option><option value="follows">最多追蹤</option><option value="relevance">搜尋相關度</option></select></label>
           <button type="button" className="ghost" disabled={searching} onClick={() => runSearch(1)}>套用並瀏覽</button>
         </div>
       </form>
-      {!searchResult && <div className="addon-discovery"><button className="ghost" onClick={() => runSearch(1)}>瀏覽熱門插件及模組</button><p>結果會同時符合核心 Loader 與 Minecraft 版本。</p></div>}
+      {!searchResult && <div className="addon-discovery"><button className="ghost" onClick={() => runSearch(1)}>瀏覽熱門插件及模組</button><p>{addonProvider === 'curseforge' ? curseForgeMessage : '結果會同時符合核心 Loader 與 Minecraft 版本。'}</p></div>}
       {searchResult && <>
         <div className="addon-result-summary"><span>{translateText(`找到 ${searchResult.total.toLocaleString()} 個相容項目`)}</span><span>{translateText(`第 ${currentPage.toLocaleString()}／${totalPages.toLocaleString()} 頁`)}</span></div>
-        <div className="addon-result-grid">{searchResult.results.map((project) => <article className="addon-result" key={project.projectId}>
+        <div className="addon-result-grid">{searchResult.results.map((project) => <article className="addon-result" key={`${project.provider}:${project.projectId}`}>
           <div className="addon-result-head">{project.iconUrl ? <img className="addon-avatar addon-icon" src={project.iconUrl} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <div className="addon-avatar text-avatar">{project.title.slice(0, 2).toUpperCase()}</div>}<div><h3>{project.title}</h3><span>by {project.author}</span></div></div>
           <p>{project.description}</p>
           <div className="addon-tags">{project.projectTypes.filter((type) => type === 'plugin' || type === 'mod').map((type) => <span className="type-tag" key={type}>{type === 'plugin' ? '插件' : '模組'}</span>)}{project.categories.slice(0, 3).map((category) => <span key={category}>{category}</span>)}</div>
           <div className="addon-compatibility"><span className={`server-side ${project.serverSide}`}>{serverSideLabel(project.serverSide)}</span>{searchResult.minecraftVersion && <span>MC {searchResult.minecraftVersion}</span>}<span>{searchResult.loaders.slice(0, 2).join('／')}</span></div>
           <div className="addon-result-meta"><span>{compactNumber(project.downloads)} 次下載</span><span>{new Date(project.updatedAt).toLocaleDateString(browserLocale())}</span></div>
-          <div className="addon-result-actions"><button className="ghost" disabled={busy === project.projectId} onClick={() => openVersions(project.projectId, project.title)}><RefreshCw />選擇版本</button><button className={project.installed ? 'ghost' : 'primary'} disabled={busy === project.projectId} onClick={() => installVersion(project.projectId, project.title, null)}>{busy === project.projectId ? '安裝中…' : project.installed ? <><Download />重新安裝最新版</> : <><Download />安裝最新版</>}</button></div>
+          <div className="addon-result-actions">{project.provider === 'curseforge' && <button type="button" className="ghost" disabled={analysisLoading && analysisProject?.projectId === project.projectId} onClick={() => void openAnalysis(project.projectId, project.title)}>{analysisLoading && analysisProject?.projectId === project.projectId ? <LoaderCircle className="spin" /> : <Info />}模組分析</button>}{project.projectUrl && <button type="button" className="ghost" onClick={() => window.open(project.projectUrl!, '_blank', 'noopener,noreferrer')}>原始頁面</button>}<button className="ghost" disabled={busy === `${project.provider}:${project.projectId}`} onClick={() => openVersions(project.provider, project.projectId, project.title)}><RefreshCw />選擇版本</button><button className={project.installed ? 'ghost' : 'primary'} disabled={busy === `${project.provider}:${project.projectId}` || !project.distributionAllowed || (project.provider === 'curseforge' && !curseForgeDirectInstall)} title={!project.distributionAllowed ? '作者未允許第三方直接安裝' : project.provider === 'curseforge' && !curseForgeDirectInstall ? 'CurseForge 官方 API 尚未設定' : undefined} onClick={() => installVersion(project.provider, project.projectId, project.title, null)}>{busy === `${project.provider}:${project.projectId}` ? '安裝中…' : project.provider === 'curseforge' && !curseForgeDirectInstall ? 'API 尚未設定' : !project.distributionAllowed ? '需前往原始頁面' : project.installed ? <><Download />重新安裝最新版</> : <><Download />安裝最新版</>}</button></div>
         </article>)}</div>
         {!searchResult.results.length && <div className="empty small-empty"><Search /><h3>沒有相容結果</h3><p>可切換插件／模組類型，或改用英文名稱與較短關鍵字。</p></div>}
         {totalPages > 1 && <nav className="addon-pagination" aria-label="插件及模組瀏覽分頁"><button className="ghost" disabled={searching || currentPage <= 1} onClick={() => runSearch(currentPage - 1)}><ChevronLeft />上一頁</button><div>{pages.map((page) => <button key={page} className={page === currentPage ? 'active' : ''} disabled={searching} onClick={() => runSearch(page)}>{page}</button>)}</div><button className="ghost" disabled={searching || currentPage >= totalPages} onClick={() => runSearch(currentPage + 1)}>下一頁<ChevronRight /></button></nav>}
       </>}
     </section>
 
+    {analysisProject && <div className="modal-backdrop" onMouseDown={() => { if (!analysisLoading) { setAnalysisProject(null); setAnalysisData(null); } }}><section className="version-dialog addon-analysis-dialog" onMouseDown={(event) => event.stopPropagation()}>
+      <div className="version-dialog-head"><div><span className="eyebrow">MOD ANALYSIS</span><h2>{analysisProject.title}</h2><p>透過 CurseForge 官方 Core API 查詢 Search Mods、Get Mod、Get Mod Description、Get Mod Files 與 File dependencies；顯示基本資訊、版本／Loader、相依專案與 dedicated server 支援判斷。</p></div><button className="icon-button" disabled={analysisLoading} onClick={() => { setAnalysisProject(null); setAnalysisData(null); }} aria-label="關閉"><X /></button></div>
+      {analysisLoading && <div className="loading-inline version-loading"><LoaderCircle className="spin" />正在查詢並分析模組資料…</div>}
+      {!analysisLoading && analysisData && <>
+        <div className="addon-analysis-summary"><div><span className={`server-side ${analysisData.serverSupport}`}>{serverSideLabel(analysisData.serverSupport)}</span><h3>{analysisData.title}</h3><small>by {analysisData.author}</small></div><p>{analysisData.basicInfo}</p></div>
+        <div className="addon-analysis-grid">
+          <div><span>Environment</span><strong>官方 API 未提供</strong><small>CurseForge Get Mod（Details）目前沒有 Client / Server / Client & Server 欄位。</small></div>
+          <div><span>伺服器支援</span><strong>{serverSideLabel(analysisData.serverSupport)}</strong><small>{analysisData.serverSupportReason}</small></div>
+          <div><span>判斷信心</span><strong>{analysisData.serverSupportConfidence === 'high' ? '高' : analysisData.serverSupportConfidence === 'medium' ? '中' : '低'}</strong><small>沒有明確證據時維持未知，不強制猜測。</small></div>
+          <div><span>目前伺服器相容性</span><strong>{analysisData.targetCompatibility === 'compatible' ? '找到相容版本' : analysisData.targetCompatibility === 'no-match' ? '最近版本未命中' : '未知'}</strong><small>{analysisData.targetCompatibilityReason}</small></div>
+          <div><span>資料來源</span><strong>CurseForge 官方 API</strong><small>api.curseforge.com/v1</small></div>
+        </div>
+        <dl className="addon-analysis-meta"><div><dt>CurseForge Project ID</dt><dd>{analysisData.projectId || '未取得'}</dd></div><div><dt>Minecraft 版本</dt><dd>{analysisData.minecraftVersions.slice(0, 12).join('、') || '未取得'}</dd></div><div><dt>Loader</dt><dd>{analysisData.loaders.join('、') || '未取得'}</dd></div><div><dt>最近檔案</dt><dd>{analysisData.latestFile?.displayName ?? '未取得'}</dd></div><div><dt>分析檔案數</dt><dd>{analysisData.filesChecked}</dd></div><div><dt>分類</dt><dd>{analysisData.categories.slice(0, 8).join('、') || '未取得'}</dd></div><div><dt>授權</dt><dd>{analysisData.license || '官方 Core API 未提供'}</dd></div><div><dt>此模組依賴的專案</dt><dd>{analysisData.dependencies.length ? analysisData.dependencies.map((item) => item.name).join('、') : '未取得／無資料'}</dd></div><div><dt>其他關聯資料</dt><dd>{analysisData.relations.length ? analysisData.relations.map((item) => `${item.name} (${item.relationType})`).join('、') : '未取得／無資料'}</dd></div><div><dt>分析時間</dt><dd>{panelDateTime(analysisData.analyzedAt)}</dd></div></dl>
+        {analysisData.warnings.length > 0 && <div className="addon-analysis-warnings">{analysisData.warnings.map((warning) => <p key={warning}><AlertTriangle />{warning}</p>)}</div>}
+        <div className="version-dialog-actions">{analysisData.projectUrl && <button className="ghost" onClick={() => window.open(analysisData.projectUrl!, '_blank', 'noopener,noreferrer')}>原始頁面</button>}<button className="primary" onClick={() => { setAnalysisProject(null); setAnalysisData(null); }}>完成</button></div>
+      </>}
+    </section></div>}
+
     {versionProject && <div className="modal-backdrop" onMouseDown={() => { if (!busy) { setVersionProject(null); setVersionData(null); } }}><section className="version-dialog" onMouseDown={(event) => event.stopPropagation()}>
-      <div className="version-dialog-head"><div><span className="eyebrow">VERSION BROWSER</span><h2>{versionProject.title}</h2><p>可安裝最新版、切換舊版或升回較新版本；只列出相容 JAR，必要前置相依會在安裝時自動處理。</p></div><button className="icon-button" disabled={Boolean(busy)} onClick={() => { setVersionProject(null); setVersionData(null); }} aria-label="關閉"><X /></button></div>
+      <div className="version-dialog-head"><div><span className="eyebrow">VERSION BROWSER</span><h2>{versionProject.title} <small>{versionProject.provider === 'curseforge' ? 'CurseForge' : 'Modrinth'}</small></h2><p>{'可安裝最新版、切換舊版或升回較新版本；只列出相容 JAR，必要前置相依會在安裝時自動處理。'}</p></div><button className="icon-button" disabled={Boolean(busy)} onClick={() => { setVersionProject(null); setVersionData(null); }} aria-label="關閉"><X /></button></div>
       {versionLoading && <div className="loading-inline version-loading"><LoaderCircle className="spin" />正在讀取相容版本…</div>}
       {!versionLoading && versionData && <>
         <div className="version-current"><span>目前安裝</span><strong>{versionData.currentVersionNumber ?? '尚未安裝'}</strong><small>Minecraft {versionData.minecraftVersion ?? '自動'} · {versionData.loaders.join('／')}</small></div>
@@ -1632,7 +1819,7 @@ function AddonsPanel({ item, notify }: { item: Instance; notify: Notify }) {
           <label className="version-select">選擇插件／模組版本<select value={selectedVersionId} onChange={(event) => setSelectedVersionId(event.target.value)}>{versionData.versions.map((version) => <option value={version.versionId} key={version.versionId}>{version.versionNumber} · {channelLabel(version.versionType)} · {relationLabel(version.relation)}{version.publishedAt ? ` · ${new Date(version.publishedAt).toLocaleDateString(browserLocale())}` : ''}</option>)}</select></label>
           {selectedVersion && <div className="version-detail"><div><span className={`version-relation ${selectedVersion.relation}`}>{relationLabel(selectedVersion.relation)}</span><h3>{selectedVersion.versionNumber}</h3><p>{selectedVersion.name}</p></div><dl><div><dt>發布日期</dt><dd>{selectedVersion.publishedAt ? new Date(selectedVersion.publishedAt).toLocaleString(browserLocale()) : '未知'}</dd></div><div><dt>通道</dt><dd>{channelLabel(selectedVersion.versionType)}</dd></div><div><dt>檔案</dt><dd>{selectedVersion.filename}</dd></div><div><dt>大小</dt><dd>{bytes(selectedVersion.sizeBytes)}</dd></div><div><dt>Minecraft</dt><dd>{selectedVersion.gameVersions.join('、')}</dd></div><div><dt>Loader</dt><dd>{selectedVersion.loaders.join('、')}</dd></div></dl></div>}
           <div className="version-stepper"><button className="ghost" disabled={selectedVersionIndex <= 0} onClick={() => setSelectedVersionId(versionData.versions[selectedVersionIndex - 1]!.versionId)}><ChevronLeft />較新版本</button><span>{selectedVersionIndex + 1}／{versionData.versions.length}</span><button className="ghost" disabled={selectedVersionIndex < 0 || selectedVersionIndex >= versionData.versions.length - 1} onClick={() => setSelectedVersionId(versionData.versions[selectedVersionIndex + 1]!.versionId)}>較舊版本<ChevronRight /></button></div>
-          <div className="version-dialog-actions"><button className="ghost" disabled={Boolean(busy)} onClick={() => { setVersionProject(null); setVersionData(null); }}>取消</button><button className="primary" disabled={!selectedVersion || selectedVersion.relation === 'current' || busy === versionProject.projectId} onClick={() => selectedVersion && installVersion(versionProject.projectId, versionProject.title, selectedVersion.versionId)}>{busy === versionProject.projectId ? '安裝中…' : selectedVersion?.relation === 'current' ? '目前已是此版本' : selectedVersion?.relation === 'older' ? '降級至此版本' : versionData.currentVersionId ? '切換至此版本' : '安裝此版本'}</button></div>
+          <div className="version-dialog-actions"><button className="ghost" disabled={Boolean(busy)} onClick={() => { setVersionProject(null); setVersionData(null); }}>取消</button><button className="primary" disabled={!selectedVersion || selectedVersion.relation === 'current' || busy === `${versionProject.provider}:${versionProject.projectId}` || (versionProject.provider === 'curseforge' && !curseForgeDirectInstall)} onClick={() => selectedVersion && installVersion(versionProject.provider, versionProject.projectId, versionProject.title, selectedVersion.versionId)}>{versionProject.provider === 'curseforge' && !curseForgeDirectInstall ? 'API 尚未設定' : busy === `${versionProject.provider}:${versionProject.projectId}` ? '安裝中…' : selectedVersion?.relation === 'current' ? '目前已是此版本' : selectedVersion?.relation === 'older' ? '降級至此版本' : versionData.currentVersionId ? '切換至此版本' : '安裝此版本'}</button></div>
         </> : <div className="empty small-empty"><AlertTriangle /><h3>沒有相容版本</h3><p>此專案目前沒有符合伺服器 Minecraft 版本與 Loader 的可安裝 JAR。</p></div>}
       </>}
     </section></div>}
@@ -2147,9 +2334,11 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
           relayDiscordToMinecraft: draft.relayDiscordToMinecraft,
           allowRemoteCommands: draft.allowRemoteCommands,
           commandPrefix: draft.commandPrefix,
-          allowedRoleIds: draft.allowedRoleIds,
+          playerRoleIds: draft.playerRoleIds,
+          adminRoleIds: draft.adminRoleIds,
           allowedUserIds: draft.allowedUserIds,
           enabledCommands: draft.enabledCommands,
+          playerCommands: draft.playerCommands,
           channelTopicEnabled: draft.channelTopicEnabled,
           channelTopicIntervalSeconds: draft.channelTopicIntervalSeconds,
         }),
@@ -2209,6 +2398,8 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
       const result = await api<DiscordIntegrationSettings>(`/api/discord/${draft.instanceId}/analyze-commands`, { method: 'POST' });
       const available = new Set(result.commandAnalysis.commands.filter((entry) => entry.available).map((entry) => entry.key));
       const selected = draft.enabledCommands.filter((key) => available.has(key));
+      const selectedSet = new Set(selected.length ? selected : result.enabledCommands);
+      const playerSelected = draft.playerCommands.filter((key) => available.has(key) && selectedSet.has(key));
       updateRow(draft.instanceId, {
         commandAnalysis: result.commandAnalysis,
         serverSoftware: result.serverSoftware,
@@ -2217,6 +2408,7 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
         tpsSupported: result.tpsSupported,
         tpsCommand: result.tpsCommand,
         enabledCommands: selected.length ? selected : result.enabledCommands,
+        playerCommands: playerSelected,
       });
       const dynamicCount = result.commandAnalysis.commands.filter((entry) => entry.dynamic).length;
       notify(dynamicCount ? `「${draft.instanceName}」已分析全部指令，包含 ${dynamicCount} 個模組／插件指令` : `「${draft.instanceName}」指令分析完成；開服後可再偵測模組／插件 help 指令`);
@@ -2228,13 +2420,22 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
     const next = checked
       ? [...new Set([...draft.enabledCommands, key])]
       : draft.enabledCommands.filter((entry) => entry !== key);
-    updateRow(draft.instanceId, { enabledCommands: next, ...(next.length ? {} : { allowRemoteCommands: false }) });
+    const playerCommands = checked ? draft.playerCommands : draft.playerCommands.filter((entry) => entry !== key);
+    updateRow(draft.instanceId, { enabledCommands: next, playerCommands, ...(next.length ? {} : { allowRemoteCommands: false }) });
+  };
+
+  const togglePlayerDiscordCommand = (draft: DiscordDraft, key: DiscordCommandKey, checked: boolean) => {
+    const enabledCommands = checked ? [...new Set([...draft.enabledCommands, key])] : draft.enabledCommands;
+    const playerCommands = checked
+      ? [...new Set([...draft.playerCommands, key])]
+      : draft.playerCommands.filter((entry) => entry !== key);
+    updateRow(draft.instanceId, { enabledCommands, playerCommands });
   };
 
   const applyRecommendedCommands = (draft: DiscordDraft) => {
-    updateRow(draft.instanceId, {
-      enabledCommands: draft.commandAnalysis.commands.filter((entry) => entry.available && entry.recommended).map((entry) => entry.key),
-    });
+    const enabledCommands = draft.commandAnalysis.commands.filter((entry) => entry.available && entry.recommended).map((entry) => entry.key);
+    const playerCommands = draft.commandAnalysis.commands.filter((entry) => entry.available && entry.recommended && entry.risk === 'read-only').map((entry) => entry.key);
+    updateRow(draft.instanceId, { enabledCommands, playerCommands });
   };
 
   const reconnect = async () => {
@@ -2292,7 +2493,7 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
         return <section className={`settings-card discord-card ${expanded ? 'expanded' : 'collapsed'}`} key={row.instanceId}>
           <div className="discord-card-head">
             <div><span className="eyebrow">INSTANCE #{row.instanceId}</span><h2 data-i18n-skip>{row.instanceName}</h2><p>{expanded ? '設定已開啟，可編輯 Webhook、Bot 與指令。' : '設定已收合，避免多個伺服器同時展開造成畫面混亂。'}</p></div>
-            <div className="discord-instance-controls"><div className="discord-badges"><span className={row.configured && !row.clearWebhook ? 'ready' : 'pending'}>{row.clearWebhook ? '等待清除 Webhook' : row.configured ? 'Webhook 已設定' : '尚未設定 Webhook'}</span><span className={botReadyClass}>{botStateLabel(row)}</span><span>v1.0.4</span></div><button type="button" className="ghost inline discord-instance-toggle" aria-expanded={expanded} onClick={() => toggleInstancePanel(row.instanceId)}>{expanded ? <ChevronDown /> : <ChevronRight />}{expanded ? '關閉設定' : '開啟設定'}</button></div>
+            <div className="discord-instance-controls"><div className="discord-badges"><span className={row.configured && !row.clearWebhook ? 'ready' : 'pending'}>{row.clearWebhook ? '等待清除 Webhook' : row.configured ? 'Webhook 已設定' : '尚未設定 Webhook'}</span><span className={botReadyClass}>{botStateLabel(row)}</span><span>v1.0.5</span></div><button type="button" className="ghost inline discord-instance-toggle" aria-expanded={expanded} onClick={() => toggleInstancePanel(row.instanceId)}>{expanded ? <ChevronDown /> : <ChevronRight />}{expanded ? '關閉設定' : '開啟設定'}</button></div>
           </div>
 
           {expanded && <>
@@ -2323,7 +2524,7 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
 
             <div className="discord-event-grid">
               <label><input type="checkbox" checked={row.relayDiscordToMinecraft} disabled={!row.botEnabled} onChange={(event) => updateRow(row.instanceId, { relayDiscordToMinecraft: event.target.checked })} /><span><strong>Discord → Minecraft 聊天</strong><small>將指定頻道的一般訊息以 tellraw 廣播至遊戲</small></span></label>
-              <label><input type="checkbox" checked={row.allowRemoteCommands} disabled={!row.botEnabled} onChange={(event) => updateRow(row.instanceId, { allowRemoteCommands: event.target.checked })} /><span><strong>允許遠端管理指令</strong><small>必須設定身分組或使用者白名單，預設關閉</small></span></label>
+              <label><input type="checkbox" checked={row.allowRemoteCommands} disabled={!row.botEnabled} onChange={(event) => updateRow(row.instanceId, { allowRemoteCommands: event.target.checked })} /><span><strong>允許遠端管理指令</strong><small>可分玩家身分組、管理員身分組與單獨允許使用者，預設關閉</small></span></label>
             </div>
 
             <div className="discord-topic-settings">
@@ -2331,7 +2532,7 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
               <label>主題更新間隔<select value={row.channelTopicIntervalSeconds} disabled={!row.botEnabled || !row.channelTopicEnabled} onChange={(event) => updateRow(row.instanceId, { channelTopicIntervalSeconds: Number(event.target.value) as 15 | 30 | 60 })}><option value="15">每 15 秒更新</option><option value="30">每 30 秒更新</option><option value="60">每 60 秒更新</option></select><small>Bot 需要「管理頻道」權限；啟用後會覆寫指定頻道目前的主題。</small></label>
             </div>
 
-            {row.channelTopicEnabled && (row.channelTopicLastError || row.channelTopicLastUpdatedAt) && <div className={`discord-delivery-state ${row.channelTopicLastError ? 'error' : 'success'}`}>{row.channelTopicLastError ? <AlertTriangle /> : <Check />}<div><strong>{row.channelTopicLastError ? '最近一次頻道主題更新失敗' : '最近一次頻道主題更新成功'}</strong><small data-i18n-skip>{row.channelTopicLastError ?? (row.channelTopicLastUpdatedAt ? new Date(row.channelTopicLastUpdatedAt).toLocaleString(browserLocale()) : '')}</small></div></div>}
+            {row.channelTopicEnabled && (row.channelTopicLastError || row.channelTopicLastUpdatedAt) && <div className={`discord-delivery-state ${row.channelTopicLastError ? 'error' : 'success'}`}>{row.channelTopicLastError ? <AlertTriangle /> : <Check />}<div><strong>{row.channelTopicLastError ? '最近一次頻道主題更新失敗' : '最近一次頻道主題更新成功'}</strong><small data-i18n-skip>{row.channelTopicLastError ?? (row.channelTopicLastUpdatedAt ? panelDateTime(row.channelTopicLastUpdatedAt) : '')}</small></div></div>}
 
             <div className="discord-command-analyzer">
               <div className="discord-command-analyzer-head">
@@ -2341,37 +2542,52 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
               <div className="discord-command-summary">
                 <span><small>偵測核心</small><strong data-i18n-skip>{row.commandAnalysis.softwareLabel}</strong></span>
                 <span><small>可用指令</small><strong>{row.commandAnalysis.commands.filter((entry) => entry.available).length}／{row.commandAnalysis.commands.length}</strong></span>
-                <span><small>Discord 已啟用</small><strong>{row.enabledCommands.length}</strong></span>
-                <span><small>運行中分析時間</small><strong data-i18n-skip>{row.commandAnalysisAt ? new Date(row.commandAnalysisAt).toLocaleString(browserLocale()) : '尚未執行'}</strong></span>
+                <span><small>管理員可用</small><strong>{row.enabledCommands.length}</strong></span>
+                <span><small>玩家可用</small><strong>{row.playerCommands.length}</strong></span>
+                <span><small>運行中分析時間</small><strong data-i18n-skip>{row.commandAnalysisAt ? panelDateTime(row.commandAnalysisAt) : '尚未執行'}</strong></span>
               </div>
               <div className="discord-command-evidence">{row.commandAnalysis.evidence.map((entry) => <span key={entry}><Check />{entry}</span>)}</div>
               <div className="actions discord-command-selection-actions">
                 <button type="button" className="ghost inline" onClick={() => applyRecommendedCommands(row)}><ShieldCheck />套用安全建議</button>
-                <button type="button" className="ghost inline" onClick={() => updateRow(row.instanceId, { enabledCommands: [], allowRemoteCommands: false })}><XCircle />取消全部指令</button>
+                <button type="button" className="ghost inline" onClick={() => updateRow(row.instanceId, { playerCommands: [] })}><UserRound />清除玩家權限</button>
+                <button type="button" className="ghost inline" onClick={() => updateRow(row.instanceId, { enabledCommands: [], playerCommands: [], allowRemoteCommands: false })}><XCircle />取消全部指令</button>
               </div>
               <div className="discord-command-catalog">
                 {row.commandAnalysis.commands.map((entry) => {
                   const selected = row.enabledCommands.includes(entry.key);
+                  const playerSelected = row.playerCommands.includes(entry.key);
                   const riskLabel = entry.risk === 'read-only' ? '唯讀' : entry.risk === 'server-control' ? '伺服器控制' : entry.risk === 'world-control' ? '世界控制' : '玩家控制';
                   const categoryLabel = entry.category === 'panel-query' ? '面板查詢' : entry.category === 'panel-control' ? '面板控制' : 'Minecraft 主控台';
-                  return <label className={`discord-command-option ${entry.available ? '' : 'unavailable'} ${selected ? 'selected' : ''}`} key={entry.key}>
-                    <input type="checkbox" checked={selected} disabled={!entry.available} onChange={(event) => toggleDiscordCommand(row, entry.key, event.target.checked)} />
+                  return <div className={`discord-command-option ${entry.available ? '' : 'unavailable'} ${selected ? 'selected' : ''} ${playerSelected ? 'player-selected' : ''}`} key={entry.key}>
+                    <div className="discord-command-permission-toggles">
+                      <label className="discord-permission-switch">
+                        <input type="checkbox" role="switch" aria-label={`${entry.label} 管理員可用`} checked={selected} disabled={!entry.available} onChange={(event) => toggleDiscordCommand(row, entry.key, event.target.checked)} />
+                        <span className="discord-permission-switch-track" aria-hidden="true"><span /></span>
+                        <span className="discord-permission-switch-label">管理員可用</span>
+                      </label>
+                      <label className="discord-permission-switch">
+                        <input type="checkbox" role="switch" aria-label={`${entry.label} 玩家可用`} checked={playerSelected} disabled={!entry.available || !selected} onChange={(event) => togglePlayerDiscordCommand(row, entry.key, event.target.checked)} />
+                        <span className="discord-permission-switch-track" aria-hidden="true"><span /></span>
+                        <span className="discord-permission-switch-label">玩家可用</span>
+                      </label>
+                    </div>
                     <span className="discord-command-option-body">
                       <span className="discord-command-option-title"><strong>{entry.label}</strong><code data-i18n-skip>{row.commandPrefix} {entry.usage}</code></span>
                       <small>{entry.description}</small>
                       <span className="discord-command-option-meta"><em>{categoryLabel}</em><em className={`risk-${entry.risk}`}>{riskLabel}</em>{entry.dynamic && <em>模組／插件偵測</em>}{entry.requiresRunning && <em>需伺服器運行</em>}</span>
                       <span className="discord-command-reason">{entry.available ? <Check /> : <AlertTriangle />}<span>{entry.reason}{entry.detectedCommand ? `（${entry.detectedCommand}）` : ''}</span></span>
                     </span>
-                  </label>;
+                  </div>;
                 })}
               </div>
-              <div className="info-box"><Info /><span><strong>安全限制：</strong>內建指令會驗證參數；由模組包 help 動態偵測的指令只有在管理員明確勾選後才會單行傳入主控台，請只開啟你信任的指令。</span></div>
+              <div className="info-box"><Info /><span><strong>權限規則：</strong>管理員權限身分組與單獨允許使用者可使用所有「管理員可用」指令；玩家權限身分組只能使用另外勾選為「玩家可用」的指令。動態偵測指令仍需管理員明確啟用。</span></div>
             </div>
 
-            <div className="discord-command-form">
-              <label>指令前綴<input data-i18n-skip value={row.commandPrefix} maxLength={12} placeholder="!bp" onChange={(event) => updateRow(row.instanceId, { commandPrefix: event.target.value })} /><small>實際可用指令以上方偵測分析與勾選結果為準；help 會列出已啟用指令</small></label>
-              <label>允許的身分組 ID<input data-i18n-skip value={row.allowedRoleIds} placeholder="多個 ID 以逗號分隔" onChange={(event) => updateRow(row.instanceId, { allowedRoleIds: event.target.value })} /><small>成員具有其中任一身分組即可使用管理指令。</small></label>
-              <label>允許的使用者 ID<input data-i18n-skip value={row.allowedUserIds} placeholder="多個 ID 以逗號分隔" onChange={(event) => updateRow(row.instanceId, { allowedUserIds: event.target.value })} /><small>適合指定伺服器擁有者或管理員帳號。</small></label>
+            <div className="discord-command-form discord-permission-form">
+              <label>指令前綴<input data-i18n-skip value={row.commandPrefix} maxLength={12} placeholder="!bp" onChange={(event) => updateRow(row.instanceId, { commandPrefix: event.target.value })} /><small>help 會依呼叫者權限，只列出目前可以使用的指令。</small></label>
+              <label>玩家權限身分組<input data-i18n-skip value={row.playerRoleIds} placeholder="多個 Discord Role ID 以逗號分隔" onChange={(event) => updateRow(row.instanceId, { playerRoleIds: event.target.value })} /><small>這些身分組只能使用上方另外勾選為「玩家可用」的指令。</small></label>
+              <label>管理員權限身分組<input data-i18n-skip value={row.adminRoleIds} placeholder="多個 Discord Role ID 以逗號分隔" onChange={(event) => updateRow(row.instanceId, { adminRoleIds: event.target.value })} /><small>這些身分組可使用所有已勾選「管理員可用」的指令。</small></label>
+              <label>單獨允許使用者<input data-i18n-skip value={row.allowedUserIds} placeholder="多個 Discord User ID 以逗號分隔" onChange={(event) => updateRow(row.instanceId, { allowedUserIds: event.target.value })} /><small>單獨指定的使用者視為管理員權限，可使用所有已啟用指令。</small></label>
             </div>
 
             <div className="discord-runtime-card">
@@ -2381,15 +2597,15 @@ function DiscordTvPage({ notify }: { notify: Notify }) {
                 <div><small>TPS 指令</small><strong data-i18n-skip>{row.tpsCommand ?? '不支援'}</strong><span>{row.tpsSupported ? '可從面板或 Discord 指令查詢' : '此核心沒有內建 TPS 指令；Fabric／Vanilla 可安裝 spark。'}</span></div>
               </div>
               <div className="actions discord-runtime-actions"><button type="button" className="ghost inline" disabled={checkingTpsId === row.instanceId || !row.tpsSupported} onClick={() => void checkTps(row)}>{checkingTpsId === row.instanceId ? <LoaderCircle className="spin" /> : <Activity />}{checkingTpsId === row.instanceId ? '查詢中…' : '查看 TPS'}</button></div>
-              {tpsResult && <div className={`discord-tps-result ${tpsResult.running && tpsResult.supported ? 'success' : 'warning'}`}><div className="discord-tps-metrics"><span><small>目前 TPS</small><strong data-i18n-skip>{tpsResult.currentTps === null ? '—' : tpsResult.currentTps.toFixed(2)}</strong></span><span><small>MSPT</small><strong data-i18n-skip>{tpsResult.mspt === null ? '—' : `${tpsResult.mspt.toFixed(2)} ms`}</strong></span><span><small>檢查時間</small><strong data-i18n-skip>{new Date(tpsResult.checkedAt).toLocaleString(browserLocale())}</strong></span></div><p data-i18n-skip>{tpsResult.message}</p>{tpsResult.lines.length > 0 && <details><summary>主控台回應</summary><pre data-i18n-skip>{tpsResult.lines.join('\n')}</pre></details>}</div>}
+              {tpsResult && <div className={`discord-tps-result ${tpsResult.running && tpsResult.supported ? 'success' : 'warning'}`}><div className="discord-tps-metrics"><span><small>目前 TPS</small><strong data-i18n-skip>{tpsResult.currentTps === null ? '—' : tpsResult.currentTps.toFixed(2)}</strong></span><span><small>MSPT</small><strong data-i18n-skip>{tpsResult.mspt === null ? '—' : `${tpsResult.mspt.toFixed(2)} ms`}</strong></span><span><small>檢查時間</small><strong data-i18n-skip>{panelDateTime(tpsResult.checkedAt)}</strong></span></div><p data-i18n-skip>{tpsResult.message}</p>{tpsResult.lines.length > 0 && <details><summary>主控台回應</summary><pre data-i18n-skip>{tpsResult.lines.join('\n')}</pre></details>}</div>}
             </div>
 
-            {(row.botLastError || row.botLastConnectedAt || row.botUserTag) && <div className={`discord-delivery-state ${row.botLastError ? 'error' : 'success'}`}><span className={`discord-state-dot ${row.botState}`} /> <div><strong>{row.botLastError ? 'Discord Bot 最近錯誤' : botStateLabel(row)}</strong><small data-i18n-skip>{row.botLastError ?? (row.botLastConnectedAt ? `最近連線：${new Date(row.botLastConnectedAt).toLocaleString(browserLocale())}` : '')}</small></div></div>}
+            {(row.botLastError || row.botLastConnectedAt || row.botUserTag) && <div className={`discord-delivery-state ${row.botLastError ? 'error' : 'success'}`}><span className={`discord-state-dot ${row.botState}`} /> <div><strong>{row.botLastError ? 'Discord Bot 最近錯誤' : botStateLabel(row)}</strong><small data-i18n-skip>{row.botLastError ?? (row.botLastConnectedAt ? `最近連線：${panelDateTime(row.botLastConnectedAt)}` : '')}</small></div></div>}
 
             <div className="actions discord-actions"><button type="button" className="ghost danger-soft" disabled={busy || (!row.botConfigured && !row.botToken)} onClick={() => updateRow(row.instanceId, { clearBotToken: true, botToken: '', botTokenDirty: false, showBotToken: false, botEnabled: false, relayDiscordToMinecraft: false, allowRemoteCommands: false, channelTopicEnabled: false })}><Trash2 />清除 Bot Token</button><button type="button" className="ghost inline" disabled={busy || (!row.botConfigured && !row.botToken.trim()) || !row.botChannelId || row.clearBotToken} onClick={() => void testBot(row)}>{testingBotId === row.instanceId ? <LoaderCircle className="spin" /> : <Send />}{testingBotId === row.instanceId ? '傳送中…' : '測試 Bot 傳送'}</button></div>
           </div>
 
-          {(row.lastSentAt || row.lastError) && <div className={`discord-delivery-state ${row.lastError ? 'error' : 'success'}`}>{row.lastError ? <AlertTriangle /> : <Check />}<div><strong>{row.lastError ? '最近一次 Webhook 傳送失敗' : '最近一次 Webhook 傳送成功'}</strong><small data-i18n-skip>{row.lastError ?? (row.lastSentAt ? new Date(row.lastSentAt).toLocaleString(browserLocale()) : '')}</small></div></div>}
+          {(row.lastSentAt || row.lastError) && <div className={`discord-delivery-state ${row.lastError ? 'error' : 'success'}`}>{row.lastError ? <AlertTriangle /> : <Check />}<div><strong>{row.lastError ? '最近一次 Webhook 傳送失敗' : '最近一次 Webhook 傳送成功'}</strong><small data-i18n-skip>{row.lastError ?? (row.lastSentAt ? panelDateTime(row.lastSentAt) : '')}</small></div></div>}
 
           <div className="actions discord-save-actions"><button type="button" className="primary inline" disabled={busy} onClick={() => void saveRow(row)}>{savingId === row.instanceId ? <LoaderCircle className="spin" /> : <Save />}{savingId === row.instanceId ? '儲存中…' : '儲存 Discord 設定'}</button></div>
           </>}
@@ -2411,6 +2627,11 @@ function SettingsPage({
   const [settings, setSettings] = useState<AdminPanelSettings | null>(null);
   const [savingAppearance, setSavingAppearance] = useState(false);
   const [savingNetwork, setSavingNetwork] = useState(false);
+  const [savingBackupStorage, setSavingBackupStorage] = useState(false);
+  const [savingCurseForge, setSavingCurseForge] = useState(false);
+  const [testingCurseForge, setTestingCurseForge] = useState(false);
+  const [curseForgeApiKeyInput, setCurseForgeApiKeyInput] = useState('');
+  const [curseForgeTermsAccepted, setCurseForgeTermsAccepted] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [appearanceSaved, setAppearanceSaved] = useState(false);
   const [pendingBackgroundFile, setPendingBackgroundFile] = useState<File | null>(null);
@@ -2525,6 +2746,20 @@ function SettingsPage({
     setAppearanceSaved(false);
   };
 
+  const saveBackupStorage = async () => {
+    if (!settings) return;
+    setSavingBackupStorage(true);
+    try {
+      const result = await api<AdminPanelSettings>('/api/settings/backup-storage', {
+        method: 'PUT',
+        body: JSON.stringify({ directory: settings.backupStorageDirectory }),
+      });
+      setSettings(result);
+      notify('備份儲存路徑已更新；新的備份會立即使用此位置');
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setSavingBackupStorage(false); }
+  };
+
   const saveNetwork = async () => {
     if (!settings) return;
     setSavingNetwork(true);
@@ -2539,6 +2774,42 @@ function SettingsPage({
     finally { setSavingNetwork(false); }
   };
 
+
+  const saveCurseForge = async () => {
+    if (!settings || !curseForgeApiKeyInput.trim()) { notify('請輸入 CurseForge API Key', 'warning'); return; }
+    if (!curseForgeTermsAccepted) { notify('請先閱讀並確認 CurseForge API 使用規範', 'warning'); return; }
+    setSavingCurseForge(true);
+    try {
+      const result = await api<AdminPanelSettings>('/api/settings/curseforge', {
+        method: 'PUT', body: JSON.stringify({ apiKey: curseForgeApiKeyInput.trim(), acknowledgeTerms: true }),
+      });
+      setSettings(result);
+      setCurseForgeApiKeyInput('');
+      setCurseForgeTermsAccepted(false);
+      notify('CurseForge API Key 已加密儲存於本機 SQLite');
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setSavingCurseForge(false); }
+  };
+
+  const clearCurseForge = async () => {
+    if (!settings || !window.confirm('確定移除目前保存的 CurseForge API Key？')) return;
+    setSavingCurseForge(true);
+    try {
+      const result = await api<AdminPanelSettings>('/api/settings/curseforge', { method: 'PUT', body: JSON.stringify({ clear: true }) });
+      setSettings(result); setCurseForgeApiKeyInput(''); setCurseForgeTermsAccepted(false); notify('CurseForge API Key 已移除', 'warning');
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setSavingCurseForge(false); }
+  };
+
+  const testCurseForge = async () => {
+    setTestingCurseForge(true);
+    try {
+      const result = await api<{ ok: boolean; message: string }>('/api/settings/curseforge/test', { method: 'POST' });
+      notify(result.message || 'CurseForge API 連線成功');
+    } catch (reason: any) { notify(reason.message, 'error'); }
+    finally { setTestingCurseForge(false); }
+  };
+
   if (!settings) return <div className="dashboard-loading"><LoaderCircle className="spin" /><span>正在讀取面板設定…</span></div>;
 
   const backgroundPreviewUrl = pendingBackgroundPreviewUrl
@@ -2546,7 +2817,7 @@ function SettingsPage({
   const hasPendingBackgroundChange = Boolean(pendingBackgroundFile || pendingBackgroundRemoval);
 
   return <>
-    <header><div><span className="eyebrow">PANEL SETTINGS</span><h1>設定</h1><p>調整主題、背景、登入頁文字與面板連線設定。</p></div></header>
+    <header><div><span className="eyebrow">PANEL SETTINGS</span><h1>設定</h1><p>調整主題、背景、登入頁文字、備份儲存位置與面板連線設定。</p></div></header>
 
     <div className="settings-page-grid">
       <section className="appearance-card settings-panel">
@@ -2584,6 +2855,24 @@ function SettingsPage({
         <div className="actions"><button type="button" className="primary inline" disabled={savingAppearance} onClick={() => void saveAppearance()}><Save />{savingAppearance ? '儲存中…' : appearanceSaved ? '已儲存' : '儲存外觀設定'}</button></div>
       </section>
 
+      <section className="settings-card settings-panel curseforge-settings-card">
+        <div className="settings-title"><div><h2>CurseForge 官方 API</h2><p>API Key 不寫入 .env；由 BlockPilot 加密保存於本機 SQLite。</p></div><KeyRound /></div>
+        <div className={`directory-status ${settings.curseForgeConfigured ? 'is-success' : 'is-warning'}`}><ShieldCheck /><div><strong>{settings.curseForgeConfigured ? 'CurseForge API 已設定' : '尚未設定 CurseForge API Key'}</strong><small>{settings.curseForgeConfigured ? `${settings.curseForgeKeyHint ?? '已保存'} · AES-256-GCM 加密儲存` : '設定後可使用官方 Core API 搜尋、分析、版本瀏覽與允許的直接安裝。'}</small></div></div>
+        <div className="curseforge-policy-warning"><AlertTriangle /><div><strong>CurseForge API 使用規範</strong><p>原始 BlockPilot Minecraft Panel 已獲 CurseForge 3rd Party API 核准；官方 BlockPilotMC 公開版可使用內建的 AES-256-GCM 加密 Key。Fork、衍生專案、Mirror、Docker 衍生版及重新發行版不得沿用官方 BlockPilotMC API Key，必須自行向 CurseForge 申請並替換成自己的 Key。</p><a href="https://support.curseforge.com/support/solutions/articles/9000207405-curse-forge-3rd-party-api-terms-and-conditions" target="_blank" rel="noreferrer">閱讀 CurseForge 3rd Party API Terms</a></div></div>
+        <label>CurseForge API Key<input type="password" autoComplete="off" value={curseForgeApiKeyInput} placeholder={settings.curseForgeConfigured ? '輸入新 Key 可覆蓋目前設定' : '貼上 CurseForge 核發的 API Key'} onChange={(event) => setCurseForgeApiKeyInput(event.target.value)} /><small>原始 Key 不會由一般設定 API 回傳，也不會寫入 .env；只會以 AES-256-GCM 儲存在目前 BlockPilot 主機的 SQLite。</small></label>
+        <label className="curseforge-terms-ack"><input type="checkbox" checked={curseForgeTermsAccepted} onChange={(event) => setCurseForgeTermsAccepted(event.target.checked)} /><span>我確認此 API Key 是本人／所屬組織合法取得並有權使用，且已閱讀並同意遵守 CurseForge 3rd Party API Terms、官方文件與相關限制。</span></label>
+        <div className="actions curseforge-setting-actions"><button type="button" className="ghost" disabled={!settings.curseForgeConfigured || savingCurseForge || testingCurseForge} onClick={() => void testCurseForge()}><Wifi />{testingCurseForge ? '測試中…' : '測試連線'}</button><button type="button" className="ghost" disabled={!settings.curseForgeConfigured || savingCurseForge} onClick={() => void clearCurseForge()}><Trash2 />移除 Key</button><button type="button" className="primary inline" disabled={!curseForgeApiKeyInput.trim() || !curseForgeTermsAccepted || savingCurseForge} onClick={() => void saveCurseForge()}><Save />{savingCurseForge ? '儲存中…' : '儲存 API Key'}</button></div>
+      </section>
+
+      <section className="settings-card settings-panel backup-storage-settings-card">
+        <div className="settings-title"><div><h2>備份儲存位置</h2><p>指定 BlockPilot 完整備份、世界備份與還原前安全快照要儲存的主機資料夾。</p></div><HardDrive /></div>
+        <div className={`directory-status ${settings.backupStorageExists && settings.backupStorageWritable ? 'is-success' : 'is-warning'}`}><HardDrive /><div><strong>{settings.backupStorageExists ? settings.backupStorageWritable ? '目前備份路徑可正常寫入' : '目前備份路徑沒有寫入權限' : '目前備份路徑尚未建立'}</strong><small>{settings.backupStorageIsDefault ? '使用 BlockPilot 預設備份資料夾' : '使用管理員指定的自訂備份資料夾'}{settings.backupStorageFreeBytes !== null ? ` · 可用空間 ${bytes(settings.backupStorageFreeBytes)}` : ''}</small></div></div>
+        <label>備份儲存資料夾<input value={settings.backupStorageDirectory} maxLength={1024} placeholder={settings.backupStorageDefaultDirectory} onChange={(event) => updateLocal({ backupStorageDirectory: event.target.value })} /><small>請輸入 BlockPilot 主機上的完整路徑，例如 Windows：D:\BlockPilotBackups；Linux：/mnt/blockpilot-backups。儲存時會自動建立資料夾並測試寫入權限。</small></label>
+        <div className="info-box"><Info /><span>變更後只影響新建立的備份；既有備份會保留原本實際儲存位置，因此仍可從備份中心下載、還原或刪除。備份路徑不可設在 Minecraft 伺服器資料夾內。</span></div>
+        <div className="network-summary"><span>預設位置：<b className="mono">{settings.backupStorageDefaultDirectory}</b></span><span>目前模式：<b>{settings.backupStorageIsDefault ? '預設' : '自訂'}</b></span></div>
+        <div className="actions"><button type="button" className="ghost" disabled={savingBackupStorage || settings.backupStorageDirectory === settings.backupStorageDefaultDirectory} onClick={() => updateLocal({ backupStorageDirectory: settings.backupStorageDefaultDirectory })}><RotateCcw />使用預設路徑</button><button type="button" className="primary inline" disabled={savingBackupStorage || !settings.backupStorageDirectory.trim()} onClick={() => void saveBackupStorage()}><Save />{savingBackupStorage ? '儲存中…' : '儲存備份路徑'}</button></div>
+      </section>
+
       <section className="settings-card settings-panel network-settings-card">
         <div className="settings-title"><div><h2>面板連線設定</h2><p>PORT 與綁定 IP 會寫入 .env，儲存後必須重新啟動 BlockPilot。</p></div><Network /></div>
         {settings.restartRequired && <div className="directory-status is-warning"><AlertTriangle /><div><strong>已有尚未生效的連線設定</strong><small>請重新啟動面板服務套用新的 PORT 或綁定 IP。</small></div></div>}
@@ -2615,7 +2904,7 @@ function AboutPage() {
       <article><ShieldCheck /><strong>本機部署</strong><p>面板資料、帳號紀錄和伺服器檔案都由自己的主機保存。</p></article>
     </div>
     <section className="about-release">
-      <div><span>目前版本</span><strong>v1.0.4</strong><small>Windows 與 Linux 正式版本</small></div>
+      <div><span>目前版本</span><strong>v1.0.5</strong><small>Windows 與 Linux 正式版本</small></div>
       <div className="about-links">
         <a className="primary inline" href={PROJECT_LINKS.github} target="_blank" rel="noreferrer"><Github />GitHub</a>
         {PROJECT_LINKS.discord
@@ -2630,11 +2919,30 @@ function Backups({ notify }: { notify: Notify }) {
   const [rows, setRows] = useState<BackupRecord[]>([]);
   const [busy, setBusy] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
+  const [collapsedServers, setCollapsedServers] = useState<Set<number>>(new Set());
   const load = async () => {
     try { setRows(await api<BackupRecord[]>('/api/backups')); }
     catch (reason: any) { notify(reason.message, 'error'); }
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => { void load(); }, []);
+
+  const groups = useMemo(() => {
+    const map = new Map<number, { instanceId: number; instanceName: string; rows: BackupRecord[]; bytes: number; completed: number; failed: number }>();
+    for (const row of rows) {
+      const group = map.get(row.instanceId) ?? { instanceId: row.instanceId, instanceName: row.instanceName, rows: [], bytes: 0, completed: 0, failed: 0 };
+      group.rows.push(row);
+      if (row.status === 'completed') { group.completed += 1; group.bytes += row.sizeBytes; }
+      if (row.status === 'failed') group.failed += 1;
+      map.set(row.instanceId, group);
+    }
+    return [...map.values()].sort((a, b) => (b.rows[0]?.id ?? 0) - (a.rows[0]?.id ?? 0));
+  }, [rows]);
+
+  const toggleServer = (id: number) => setCollapsedServers((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
 
   const download = async (row: BackupRecord) => {
     try { setBusy(row.id); await downloadFile(`/api/backups/${row.id}/download`, row.filename); notify('備份下載已開始'); }
@@ -2659,23 +2967,39 @@ function Backups({ notify }: { notify: Notify }) {
   };
 
   return <>
-    <header><div><span className="eyebrow">BACKUPS</span><h1>備份中心</h1><p>查看備份內容與存放位置，也能直接下載、還原或刪除。</p></div><button className="ghost" onClick={load}><RefreshCw />重新整理</button></header>
-    <div className="backup-explainer"><Archive /><div><strong>備份內容說明</strong><p>完整備份會保存世界、核心、插件、模組、設定和日誌；世界備份只保存目前世界與 Paper 的 Nether／End 世界。排程備份使用世界備份模式。</p></div></div>
-    <div className="backup-list">
-      {rows.map((row) => <article className={`backup-card ${row.status === 'missing' ? 'missing' : ''}`} key={row.id}>
-        <div className="backup-card-head"><div><span className={`status ${row.status === 'completed' ? 'online' : ''}`}>{row.status === 'completed' ? '備份完成' : row.status === 'missing' ? '檔案遺失' : row.status}</span><h3>{row.instanceName}</h3><p className="mono">{row.filename}</p></div><div className="backup-size"><strong>{bytes(row.sizeBytes)}</strong><span>{row.fileCount ? `${row.fileCount.toLocaleString()} 個檔案` : '舊版未建立內容索引'}</span></div></div>
-        <div className="backup-categories">{row.manifest?.categories.map((category) => <span key={category.key}><b>{category.label}</b>{category.files.toLocaleString()} 個 · {bytes(category.bytes)}</span>)}{!row.manifest && <span><b>舊版備份</b>沒有內容索引</span>}</div>
-        <div className="backup-path"><code>{row.storagePath}</code><button title="複製路徑" onClick={() => copyPath(row.storagePath)}><Copy /></button></div>
-        <div className="backup-meta"><span>建立：{new Date(row.createdAt).toLocaleString()}</span><span>來源大小：{row.sourceBytes ? bytes(row.sourceBytes) : '舊版未記錄'}</span><span>{row.kind === 'pre-restore' ? '還原前安全快照' : row.kind === 'scheduled-world' ? '定時世界備份' : row.kind === 'manual-world' ? '手動世界備份' : '手動完整備份'}</span></div>
-        {expanded === row.id && row.manifest && <div className="backup-details"><strong>{row.manifest.mode === 'worlds' ? '世界備份包含的地圖資料夾' : '壓縮檔內最上層項目'}</strong><div>{(row.manifest.mode === 'worlds' ? row.manifest.selectedEntries : row.manifest.topLevelEntries).map((entry) => <code key={entry}>{entry}</code>)}</div>{row.manifest.skippedSymlinks > 0 && <p>已略過 {row.manifest.skippedSymlinks} 個符號連結。</p>}</div>}
-        <div className="backup-actions">
-          <button className="ghost" disabled={!row.manifest} onClick={() => setExpanded(expanded === row.id ? null : row.id)}>{row.manifest ? (expanded === row.id ? '收合內容' : '查看內容') : '無內容索引'}</button>
-          <button className="ghost" disabled={busy === row.id || row.status !== 'completed'} onClick={() => download(row)}><Download />下載</button>
-          <button className="ghost" disabled={busy === row.id || row.status !== 'completed'} onClick={() => restore(row)}><RotateCcw />還原</button>
-          <button className="danger" disabled={busy === row.id} onClick={() => remove(row)}><Trash2 />刪除</button>
-        </div>
-      </article>)}
-      {!rows.length && <div className="empty"><Archive /><h3>還沒有備份</h3><p>進入伺服器設定，建立完整備份或啟用排程備份。</p></div>}
+    <header><div><span className="eyebrow">BACKUPS</span><h1>備份中心</h1><p>依伺服器分類查看備份；列表改為精簡卡片，需要時再展開詳細內容。</p></div><button className="ghost" onClick={() => void load()}><RefreshCw />重新整理</button></header>
+    <div className="backup-explainer"><Archive /><div><strong>備份內容說明</strong><p>完整備份會保存世界、核心、插件、模組、設定和日誌；世界備份只保存目前世界與 Paper 的 Nether／End 世界。Windows 運行中世界備份使用 save-off → save-all flush → ZIP（排除 session.lock）→ save-on。</p></div></div>
+    <div className="backup-groups">
+      {groups.map((group) => {
+        const collapsed = collapsedServers.has(group.instanceId);
+        return <section className="backup-server-group" key={group.instanceId}>
+          <button type="button" className="backup-server-head" onClick={() => toggleServer(group.instanceId)} aria-expanded={!collapsed}>
+            <span className="backup-server-icon"><Server /></span>
+            <span className="backup-server-copy"><strong>{group.instanceName}</strong><small>{group.rows.length} 份備份 · 完成 {group.completed}{group.failed ? ` · 失敗 ${group.failed}` : ''}</small></span>
+            <span className="backup-server-total"><b>{bytes(group.bytes)}</b><small>已完成備份</small></span>
+            <ChevronDown className={collapsed ? '' : 'open'} />
+          </button>
+          {!collapsed && <div className="backup-list compact-backup-list">
+            {group.rows.map((row) => <article className={`backup-card compact-backup-card ${row.status === 'missing' ? 'missing' : ''} ${row.status === 'failed' ? 'failed' : ''}`} key={row.id}>
+              <div className="backup-card-head"><div><span className={`status ${row.status === 'completed' ? 'online' : ''}`}>{row.status === 'completed' ? '備份完成' : row.status === 'missing' ? '檔案遺失' : row.status}</span><h3>{row.kind === 'scheduled-world' ? '定時世界備份' : row.kind === 'manual-world' ? '手動世界備份' : row.kind === 'pre-restore' ? '還原前安全快照' : '手動完整備份'}</h3><p className="mono backup-filename">{row.filename}</p></div><div className="backup-size"><strong>{bytes(row.sizeBytes)}</strong><span>{row.fileCount ? `${row.fileCount.toLocaleString()} 個檔案` : '舊版未建立內容索引'}</span></div></div>
+              <div className="backup-meta compact"><span><Clock />{panelDateTime(row.createdAt)}</span><span>來源 {row.sourceBytes ? bytes(row.sourceBytes) : '未記錄'}</span></div>
+              {row.status === 'failed' && row.errorMessage && <div className="backup-error"><AlertTriangle /><div><strong>備份失敗原因</strong><code>{row.errorMessage}</code></div></div>}
+              {expanded === row.id && <div className="backup-expanded-panel">
+                <div className="backup-categories">{row.manifest?.categories.map((category) => <span key={category.key}><b>{category.label}</b>{category.files.toLocaleString()} 個 · {bytes(category.bytes)}</span>)}{!row.manifest && <span><b>舊版備份</b>沒有內容索引</span>}</div>
+                <div className="backup-path"><code>{row.storagePath}</code><button title="複製路徑" onClick={() => void copyPath(row.storagePath)}><Copy /></button></div>
+                {row.manifest && <div className="backup-details"><strong>{row.manifest.mode === 'worlds' ? '世界備份包含的地圖資料夾' : '壓縮檔內最上層項目'}</strong><div>{(row.manifest.mode === 'worlds' ? row.manifest.selectedEntries : row.manifest.topLevelEntries).map((entry) => <code key={entry}>{entry}</code>)}</div>{row.manifest.skippedSymlinks > 0 && <p>已略過 {row.manifest.skippedSymlinks} 個符號連結。</p>}{(row.manifest.skippedRuntimeFiles ?? 0) > 0 && <p>已略過 {row.manifest.skippedRuntimeFiles} 個 session.lock；Minecraft 會自動重建。</p>}</div>}
+              </div>}
+              <div className="backup-actions compact-backup-actions">
+                <button className="ghost" onClick={() => setExpanded(expanded === row.id ? null : row.id)}>{expanded === row.id ? '收合' : '詳細'}</button>
+                <button className="ghost" disabled={busy === row.id || row.status !== 'completed'} onClick={() => void download(row)}><Download />下載</button>
+                <button className="ghost" disabled={busy === row.id || row.status !== 'completed'} onClick={() => void restore(row)}><RotateCcw />還原</button>
+                <button className="danger" disabled={busy === row.id} onClick={() => void remove(row)}><Trash2 />刪除</button>
+              </div>
+            </article>)}
+          </div>}
+        </section>;
+      })}
+      {!groups.length && <div className="empty"><Archive /><h3>還沒有備份</h3><p>進入伺服器設定，建立完整備份或啟用排程備份。</p></div>}
     </div>
   </>;
 }
@@ -2769,7 +3093,7 @@ function UserManagement({ notify }: { notify: Notify }) {
     <header><div><span className="eyebrow">ACCESS CONTROL</span><h1>帳號管理</h1><p>新增操作人員、設定限時登入與閒置登出、重設密碼及停用帳號。</p></div><button className="primary inline" onClick={openCreate}><UserPlus />新增帳號</button></header>
     <div className="account-summary"><Clock /><div><strong>登入期限與閒置保護</strong><p>登入有效時間是單次工作階段的最長期限；閒置期間不會被總覽自動更新延長，使用者沒有操作達到期限後會自動登出。</p></div></div>
     <div className="table-card account-table"><table><thead><tr><th>帳號</th><th>角色</th><th>登入限制</th><th>工作階段</th><th>狀態</th><th>建立時間</th><th>操作</th></tr></thead><tbody>
-      {rows.map((row) => <tr key={row.id}><td><div className="account-name"><span>{row.username.slice(0, 1).toUpperCase()}</span><strong>{row.username}</strong></div></td><td><span className={`role-badge ${row.role}`}>{row.role === 'admin' ? '管理員' : '操作員'}</span></td><td><div className="session-limits"><strong>最長 {minutesLabel(row.sessionDurationMinutes)}</strong><small>閒置 {minutesLabel(row.idleTimeoutMinutes)} 登出</small></div></td><td><span className={`session-count ${row.activeSessions ? 'active' : ''}`}>{row.activeSessions ?? 0} 個有效登入</span></td><td><span className={`account-status ${row.enabled ? 'enabled' : 'disabled'}`}>{row.enabled ? '啟用' : '停用'}</span></td><td>{new Date(row.createdAt).toLocaleString()}</td><td><div className="row-actions"><button className="ghost compact" onClick={() => openEdit(row)}><KeyRound />編輯</button><button className="ghost compact" disabled={!row.activeSessions} onClick={() => void revokeSessions(row)}><LogOut />登出全部</button><button className="danger compact" onClick={() => remove(row)}><Trash2 />刪除</button></div></td></tr>)}
+      {rows.map((row) => <tr key={row.id}><td><div className="account-name"><span>{row.username.slice(0, 1).toUpperCase()}</span><strong>{row.username}</strong></div></td><td><span className={`role-badge ${row.role}`}>{row.role === 'admin' ? '管理員' : '操作員'}</span></td><td><div className="session-limits"><strong>最長 {minutesLabel(row.sessionDurationMinutes)}</strong><small>閒置 {minutesLabel(row.idleTimeoutMinutes)} 登出</small></div></td><td><span className={`session-count ${row.activeSessions ? 'active' : ''}`}>{row.activeSessions ?? 0} 個有效登入</span></td><td><span className={`account-status ${row.enabled ? 'enabled' : 'disabled'}`}>{row.enabled ? '啟用' : '停用'}</span></td><td>{panelDateTime(row.createdAt)}</td><td><div className="row-actions"><button className="ghost compact" onClick={() => openEdit(row)}><KeyRound />編輯</button><button className="ghost compact" disabled={!row.activeSessions} onClick={() => void revokeSessions(row)}><LogOut />登出全部</button><button className="danger compact" onClick={() => remove(row)}><Trash2 />刪除</button></div></td></tr>)}
       {!rows.length && !loading && <tr><td colSpan={7}>尚無可顯示的帳號。</td></tr>}
     </tbody></table>{loading && <div className="loading-inline"><LoaderCircle className="spin" />載入帳號…</div>}</div>
     {showCreate && <div className="modal-backdrop"><div className="modal account-modal"><div className="modal-head"><div><span className="eyebrow">{editing ? 'EDIT ACCOUNT' : 'NEW ACCOUNT'}</span><h2>{editing ? '編輯帳號' : '新增帳號'}</h2></div><button className="icon-button" onClick={() => setShowCreate(false)}>×</button></div>
@@ -2814,7 +3138,7 @@ function Audit() {
     <form className="audit-toolbar" onSubmit={submit}><div className="audit-search"><Search /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜尋使用者、動作、目標 ID 或詳細內容" /></div><select value={action} onChange={(event) => setAction(event.target.value)}><option value="">所有動作</option>{(result?.actions ?? []).map((entry) => <option value={entry} key={entry}>{entry}</option>)}</select><button className="primary" disabled={loading}>{loading ? '搜尋中…' : '搜尋'}</button><button type="button" className="ghost" onClick={() => { setQuery(''); setAction(''); void load(1, '', ''); }}>清除</button></form>
     {error && <div className="error">{error}</div>}
     <div className="audit-summary"><span>{translateText(`共 ${result?.total.toLocaleString() ?? 0} 筆紀錄`)}</span><span>{translateText(`第 ${page}／${totalPages} 頁`)}</span></div>
-    <div className="table-card audit-table"><table><thead><tr><th>使用者</th><th>動作</th><th>目標</th><th>詳細內容</th><th>時間</th></tr></thead><tbody>{(result?.rows ?? []).map((row) => <tr key={row.id}><td>{row.username ?? 'system'}</td><td className="mono">{row.action}</td><td>{row.targetType ?? '—'} {row.targetId ?? ''}</td><td>{row.detail ? <details className="audit-detail"><summary>查看</summary><code>{row.detail}</code></details> : '—'}</td><td>{new Date(row.createdAt).toLocaleString(browserLocale())}</td></tr>)}</tbody></table>{!loading && !result?.rows.length && <div className="empty small-empty"><ShieldCheck /><h3>沒有符合的稽核紀錄</h3><p>請調整搜尋文字或動作類型。</p></div>}</div>
+    <div className="table-card audit-table"><table><thead><tr><th>使用者</th><th>動作</th><th>目標</th><th>詳細內容</th><th>時間</th></tr></thead><tbody>{(result?.rows ?? []).map((row) => <tr key={row.id}><td>{row.username ?? 'system'}</td><td className="mono">{row.action}</td><td>{row.targetType ?? '—'} {row.targetId ?? ''}</td><td>{row.detail ? <details className="audit-detail"><summary>查看</summary><code>{row.detail}</code></details> : '—'}</td><td>{panelDateTime(row.createdAt)}</td></tr>)}</tbody></table>{!loading && !result?.rows.length && <div className="empty small-empty"><ShieldCheck /><h3>沒有符合的稽核紀錄</h3><p>請調整搜尋文字或動作類型。</p></div>}</div>
     {totalPages > 1 && <nav className="audit-pagination"><button className="ghost" disabled={loading || page <= 1} onClick={() => void load(page - 1)}><ChevronLeft />上一頁</button><div>{pages.map((entry) => <button className={entry === page ? 'active' : ''} disabled={loading} onClick={() => void load(entry)} key={entry}>{entry}</button>)}</div><button className="ghost" disabled={loading || page >= totalPages} onClick={() => void load(page + 1)}>下一頁<ChevronRight /></button></nav>}
   </>;
 }

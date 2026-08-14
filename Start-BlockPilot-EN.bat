@@ -1,6 +1,6 @@
 @echo off
 REM SPDX-License-Identifier: Apache-2.0
-REM BlockPilot Minecraft Panel v1.0.4
+REM BlockPilot Minecraft Panel v1.0.5
 REM Purpose: Check npm, install dependencies, build the project, and open separate WEB and API consoles.
 REM Maintenance: Keep the split-console startup flow synchronized with the public documentation.
 
@@ -93,7 +93,7 @@ if not exist "scripts\windows\Start-BlockPilot-API.cmd" (
 REM The previous API health check intentionally returns ERRORLEVEL 1 when no API is running.
 REM START can preserve that old value even after opening the console successfully, so clear it first.
 "%ComSpec%" /d /c exit 0
-start "BlockPilotMC API - English" /D "%CD%" "%ComSpec%" /d /c call "%CD%\scripts\windows\Start-BlockPilot-API.cmd" en
+call "%CD%\scripts\windows\Start-BlockPilot-API.cmd" en
 if errorlevel 1 (
   echo [ERROR] The separate API console could not be opened.
   exit /b 1
@@ -135,7 +135,7 @@ exit /b 0
 
 :PrintHeader
 echo ============================================================
-echo   BlockPilotMC v1.0.4
+echo   BlockPilotMC v1.0.5
 echo   WEB Startup Console - English
 echo ============================================================
 echo.
