@@ -12,8 +12,9 @@
     "dev": "npm run dev -w @blockpilot/api & npm run dev -w @blockpilot/web",
     "build": "npm run build -w @blockpilot/api && npm run build -w @blockpilot/web && node scripts/stamp-web-build.mjs",
     "start": "node app.js",
-    "package:windows": "npm run build && node scripts/package-runtime.mjs",
     "lint": "npm run lint -w @blockpilot/api && npm run lint -w @blockpilot/web",
+    "verify": "npm run lint && npm run build",
+    "package:windows": "npm run build && node scripts/package-runtime.mjs",
     "reset-admin": "node scripts/reset-admin.mjs",
     "setup-env": "node scripts/setup-env.mjs",
     "curseforge:remove-official-key": "node scripts/remove-official-curseforge-key.mjs"

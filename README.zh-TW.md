@@ -321,3 +321,13 @@ Apache-2.0 僅授權 BlockPilotMC 程式碼，不包含 CurseForge API Key 的�
 - `blockpilot.sqlite-shm`
 
 保存到 `runtime/recovery/database-corrupt-<時間>/`，再建立新的 SQLite 資料庫繼續啟動。確認新面板正常前請不要刪除 recovery 資料夾。
+
+### 原始碼驗證
+
+GitHub Actions 與本機 CI 可執行：
+
+```bash
+npm run verify
+```
+
+此指令會依序執行 TypeScript / lint 驗證與正式 build。

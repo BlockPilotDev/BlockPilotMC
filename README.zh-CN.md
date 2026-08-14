@@ -295,3 +295,13 @@ Apache-2.0 仅授权 BlockPilotMC 源代码，不包括 CurseForge API Key 的�
 ### SQLite 损坏自动保护
 
 若启动时检测到 `database disk image is malformed`，BlockPilot 不会直接删除原数据库，而会先将 `blockpilot.sqlite`、`-wal` 与 `-shm` 保存到 `runtime/recovery/database-corrupt-<时间>/`，再建立新的 SQLite 数据库继续启动。确认新面板正常前请不要删除 recovery 文件夹。
+
+### 源代码验证
+
+GitHub Actions 与本地 CI 可执行：
+
+```bash
+npm run verify
+```
+
+该命令会依次执行 TypeScript / lint 验证与正式 build。

@@ -304,3 +304,13 @@ See:
 ### SQLite corruption recovery
 
 If startup detects `database disk image is malformed`, BlockPilot preserves the original SQLite database and any WAL/SHM sidecars under `runtime/recovery/database-corrupt-<timestamp>/` before creating a clean database and continuing startup. Keep the recovery folder until the new panel is confirmed working.
+
+### Source verification
+
+GitHub Actions and local CI can run:
+
+```bash
+npm run verify
+```
+
+This runs TypeScript/lint verification followed by the production build.

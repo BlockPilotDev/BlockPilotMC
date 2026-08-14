@@ -4,6 +4,8 @@
 
 ## 主要內容
 
+- 修正 GitHub Actions `npm run verify` CI 驗證入口，正式版可直接執行 lint 與 build。
+
 - Windows / Linux 自架式 Minecraft Java 伺服器管理控制板。
 - Paper、Purpur、Vanilla、Fabric、Folia、Forge、NeoForge、Velocity 與自訂伺服器建立／匯入。
 - 即時主控台、檔案編輯、`server.properties` 圖形化管理、模組與插件管理。
