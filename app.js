@@ -192,18 +192,20 @@ function printBanner() {
   console.log('');
 }
 
+function sourceWebDirectoryPresent() {
+  return fs.existsSync(path.join(root, 'apps', 'web', 'src'));
+}
+
 function webIndexPaths() {
-  return [
-    path.join(root, 'web', 'index.html'),
-    path.join(root, 'apps', 'web', 'dist', 'index.html'),
-  ];
+  return sourceWebDirectoryPresent()
+    ? [path.join(root, 'apps', 'web', 'dist', 'index.html')]
+    : [path.join(root, 'web', 'index.html')];
 }
 
 function webBuildStampPaths() {
-  return [
-    path.join(root, 'web', '.blockpilot-build'),
-    path.join(root, 'apps', 'web', 'dist', '.blockpilot-build'),
-  ];
+  return sourceWebDirectoryPresent()
+    ? [path.join(root, 'apps', 'web', 'dist', '.blockpilot-build')]
+    : [path.join(root, 'web', '.blockpilot-build')];
 }
 
 function sourceWebBuildStampPath() {

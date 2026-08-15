@@ -4,6 +4,12 @@
 
 ## 主要內容
 
+- Windows 啟動成功並開啟管理頁後，WEB 啟動控制台會自動關閉，只保留 BlockPilotMC API 控制台。
+
+- 修正升級時可能誤載入舊版 `web/` 前端資源；原始碼安裝現在會優先使用最新 `apps/web/dist` 建置結果。
+
+- 總覽「Minecraft 資源趨勢」的 Java RSS 圖表會依運行中伺服器的 JVM 最大記憶體總和自動調整刻度。
+
 - 修正 GitHub Actions `npm run verify` CI 驗證入口，正式版可直接執行 lint 與 build。
 
 - Windows / Linux 自架式 Minecraft Java 伺服器管理控制板。

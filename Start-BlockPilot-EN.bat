@@ -74,7 +74,12 @@ echo [INFO] The WEB interface is ready:
 echo   !PANEL_URL!
 echo [INFO] API messages are shown only in the separate API console.
 start "" "!PANEL_URL!" >nul 2>&1
-exit /b 0
+echo [INFO] Startup complete. The WEB launcher console will close automatically; the API console will keep running.
+REM Successful startup no longer leaves the WEB launcher console open.
+REM EXIT (not EXIT /B) closes the launcher cmd.exe / Windows Terminal tab while
+REM the independent API console keeps running.
+endlocal
+exit 0
 
 :ReadPanelPort
 REM Read PORT from .env without exposing any other environment values in the console.

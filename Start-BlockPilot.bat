@@ -25,12 +25,12 @@ goto :English
 
 :English
 call "Start-BlockPilot-EN.bat"
-exit /b %ERRORLEVEL%
+exit %ERRORLEVEL%
 
 :TraditionalChinese
 call "Start-BlockPilot-TW.bat"
-exit /b %ERRORLEVEL%
+exit %ERRORLEVEL%
 
 :SimplifiedChinese
 call "Start-BlockPilot-ZH.bat"
-exit /b %ERRORLEVEL%
+exit %ERRORLEVEL%

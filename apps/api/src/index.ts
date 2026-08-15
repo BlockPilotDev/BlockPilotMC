@@ -312,8 +312,19 @@ discordBridge.configureActions({
 
 const releaseWeb = path.join(projectRoot, 'web');
 const sourceWeb = path.join(projectRoot, 'apps/web/dist');
-const webDist = fs.existsSync(path.join(releaseWeb, 'index.html')) ? releaseWeb : sourceWeb;
+const sourceWebIndex = path.join(sourceWeb, 'index.html');
+const releaseWebIndex = path.join(releaseWeb, 'index.html');
+
+// 原始碼安裝若是直接覆蓋舊資料夾，可能殘留舊的 ./web。
+// 只要最新 apps/web/dist 已存在，就優先提供該建置結果。
+// 正式預建 Runtime 通常只有 ./web，因此仍會正常使用預建資源。
+const webDist = fs.existsSync(sourceWebIndex)
+  ? sourceWeb
+  : fs.existsSync(releaseWebIndex)
+    ? releaseWeb
+    : sourceWeb;
 if (fs.existsSync(webDist)) {
+  console.log(`[BlockPilot][Web] Serving frontend from: ${webDist}`);
   await app.register(fastifyStatic, { root: webDist, wildcard: false });
   app.setNotFoundHandler((request, reply) => {
     if (request.raw.url?.startsWith('/api/') || request.raw.url?.startsWith('/ws/')) {

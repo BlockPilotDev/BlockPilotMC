@@ -74,7 +74,12 @@ echo [信息] WEB 界面已就绪：
 echo   !PANEL_URL!
 echo [信息] API 信息只会显示在独立的 API 控制台。
 start "" "!PANEL_URL!" >nul 2>&1
-exit /b 0
+echo [信息] 启动完成，WEB 启动控制台将自动关闭；API 控制台会继续运行。
+REM Successful startup no longer leaves the WEB launcher console open.
+REM EXIT (not EXIT /B) closes the launcher cmd.exe / Windows Terminal tab while
+REM the independent API console keeps running.
+endlocal
+exit 0
 
 :ReadPanelPort
 REM Read PORT from .env without exposing any other environment values in the console.

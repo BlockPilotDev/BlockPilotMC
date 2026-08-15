@@ -314,3 +314,7 @@ npm run verify
 ```
 
 This runs TypeScript/lint verification followed by the production build.
+
+### Dynamic RSS scale on the dashboard
+
+The Minecraft resource trend now scales its RSS axis using the **combined configured JVM maximum memory of all currently running servers**. For example, two running servers configured for 4 GB each produce an 8 GB baseline. The scale updates automatically when servers start or stop, and still expands if actual RSS exceeds the configured total.

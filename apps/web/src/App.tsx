@@ -729,8 +729,17 @@ function Dashboard({ onOpen, notify }: { onOpen: (id: number) => void; notify: N
 
   if (!data) return <div className="dashboard-loading"><LoaderCircle className="spin" /><span>正在讀取主機與伺服器狀態…</span></div>;
   const { instances, host } = data;
-  const running = instances.filter((item) => item.status.running).length;
-  const overallMetrics = aggregateMetrics(instances);
+  const runningInstances = instances.filter((item) => item.status.running);
+  const running = runningInstances.length;
+  // 總覽只統計目前運行中的 Minecraft Java 程序。
+  // RSS 圖表上限使用所有運行中伺服器設定的 JVM 最大記憶體總和，
+  // 因此每多啟動一台伺服器，記憶體刻度會跟著增加；若實際 RSS
+  // 超過設定值，ResourceHistory 仍會以實際最高值自動擴張。
+  const overallMetrics = aggregateMetrics(runningInstances);
+  const runningJvmLimitBytes = runningInstances.reduce(
+    (total, item) => total + Math.max(0, item.memoryMb ?? 0) * 1024 ** 2,
+    0,
+  );
   const hostMemoryPercent = host.totalMemory > 0 ? host.memory / host.totalMemory * 100 : 0;
   const serverTime = new Date(clock + panelClockOffset);
 
@@ -776,7 +785,13 @@ function Dashboard({ onOpen, notify }: { onOpen: (id: number) => void; notify: N
     </section>
     <div className="dashboard-resource-grid">
       <ResourceHistory compact points={host.history} memoryLimitBytes={host.totalMemory} title="主機資源狀態" description={`${host.hostname} · 系統已運行 ${duration(host.uptime)}`} cpuLabel="主機 CPU" memoryLabel="主機 RAM 使用量" />
-      <ResourceHistory compact points={overallMetrics} title="Minecraft 資源趨勢" description="所有運行中 Minecraft Java 程序的 CPU 與 RSS 記憶體合計。" />
+      <ResourceHistory
+        compact
+        points={overallMetrics}
+        memoryLimitBytes={runningJvmLimitBytes}
+        title="Minecraft 資源趨勢"
+        description={`所有運行中 Minecraft Java 程序的 CPU 與 RSS 記憶體合計。${running ? `目前 ${running} 台運行中${runningJvmLimitBytes > 0 ? ` · JVM 上限合計 ${bytes(runningJvmLimitBytes)}` : ''}` : '目前沒有運行中的伺服器。'}`}
+      />
     </div>
     <section className="system-overview-card dashboard-system-overview">
       <div className="system-overview-head"><div><span className="eyebrow">PANEL DETAILS</span><h2>系統資訊</h2></div><span className="system-live"><i />LIVE</span></div>
